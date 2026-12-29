@@ -44,7 +44,7 @@ All opt-in or auto-gated — upstream behavior on other GPUs is unchanged:
 
 Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3, 64 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12, greedy answers bitwise-identical across engines (same model file + same args, only engine binary differs).
 
-**Model 1: `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`** (ISTA-DASLab GSQ-RCO GGUF, `--kv int8`):
+**Model 1: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (ISTA-DASLab GSQ-RCO GGUF, `--kv int8`):
 
 | Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L 
 | 0.1.96 + tc75 patches (previous) | 58.1 | 824.8 | 1074.9 |
 | **this fork (0.1.97-hybrid)** | 43.5 | **870.7** | **1145.6** |
 
-**Model 2: `NemoChonk-Nano-95B-A7B MXFP4_MOE`** (community GGUF, 2 shards, MXFP4_BLK experts, `--kv int8`):
+**Model 2: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE` (2 GGUF shards)](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (same GSQ-RCO repo, MXFP4 block-scaled experts, `--kv int8`):
 
 | Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
 | --- | --- | --- | --- |
