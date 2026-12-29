@@ -1,0 +1,202 @@
+# Build and publish a signed Strata release for this fork: the Terminal (control),
+# the main CUDA engine (sm_75) and the NemoChonk engine (sm_75), plus the signed feed.
+#
+#   Tools → "Release sm_75 fork" → Run workflow
+#     version  : release tag, e.g. v0.2.45-sm75.1   (must be unique; a re-run needs a new tag)
+#     sequence : feed sequence, increment per release (1, 2, 3, …)
+#
+# Requires one repository secret:
+#     FEED_KEY  — the full JSON content of .secrets/keys/feed-key.json (the Ed25519 feed
+#                 signing key made once by `feed_tool.py keygen`). Never echoed, never logged.
+#
+# Install on a PC (control and engines come from THIS fork's release, models from Hugging
+# Face as usual):
+#     curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh
+#     curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/test-trust.json -o trust.json
+#     STRATA_UPDATE_TRUSTED_KEYS=trust.json sh install.sh
+#
+name: Release sm_75 fork
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag (e.g. v0.2.45-sm75.1)'
+        required: true
+      sequence:
+        description: 'Feed sequence (increment per release)'
+        required: true
+        default: '1'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, sign, publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      FEED_KEY: ${{ secrets.FEED_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup || true
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Base tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build ccache curl jq
+
+      - name: Python for packaging
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check the signing key is present
+        run: |
+          test -n "$FEED_KEY" || { echo "::error::Repository secret FEED_KEY is not set (Settings → Secrets and variables → Actions → New repository secret; paste the whole feed-key.json)"; exit 1; }
+
+      - name: Build the Terminal archive (control)
+        run: |
+          python3 tools/packaging/package_terminal.py --out release-artifacts --commit "$(git rev-parse HEAD)"
+
+      - name: Build the main CUDA engine (strata, cuda13, sm_75)
+        run: |
+          VARIANT=cuda13 ARCHS=75 \
+          OUT=out-engine-cuda13 BUILD=build-engine-cuda13 \
+          STRATA_CMAKE_EXTRA="-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13" \
+          sh tools/packaging/build_cuda_linux.sh
+
+      - name: Build the NemoChonk engine (cuda13, sm_75)
+        run: |
+          python3 tools/packaging/nemochonk/build.py \
+            --backend cuda --variant cuda13 --cuda-archs 75 --jobs "$(nproc)" \
+            --extra-cmake "-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13 -DCMAKE_C_COMPILER=/usr/bin/gcc-13 -DCMAKE_CXX_COMPILER=/usr/bin/g++-13" \
+            --commit "$(git rev-parse HEAD)"
+
+      - name: Sign and pack the release folder
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil, sys, tarfile, tempfile
+          from pathlib import Path
+          REPO = Path('.').resolve()
+          sys.path.insert(0, str(REPO / 'tools' / 'packaging'))
+          import feed_tool as ft
+
+          key = json.loads(os.environ['FEED_KEY'])
+          version = os.environ['VERSION'].lstrip('v')
+          OUT = REPO / 'release-feed'
+          shutil.rmtree(OUT, ignore_errors=True)
+          OUT.mkdir(parents=True)
+
+          # control: unpack the terminal archive, pack it as the control component
+          arc = next((REPO / 'release-artifacts').glob('strata-terminal-*.tar.gz'))
+          tmp = Path(tempfile.mkdtemp(prefix='term-'))
+          with tarfile.open(arc) as tf:
+              try:
+                  tf.extractall(tmp, filter='data')
+              except TypeError:
+                  tf.extractall(tmp)
+          (inner,) = [p for p in tmp.iterdir() if p.is_dir()]
+          centry = ft.pack_control(inner, OUT / 'control', version=version, platform='linux-x86_64', fmt='tar.gz')
+          print('control:', centry['size'] // 1048576, 'MB')
+
+          # engines: sign each package with the feed key, then pack.
+          # The main engine's entry goes to engine/ (feed member "engine"), shape packages
+          # (nemochonk, manifest carries "shape") to shapes/ (feed member "shape_engines").
+          for src in (REPO / 'out-engine-cuda13', REPO / 'out-nemochonk-linux-cuda-cuda13'):
+              for pkg in sorted(src.iterdir()):
+                  if not pkg.is_dir():
+                      continue
+                  copy = REPO / f'tmp-sign-{pkg.name}'
+                  shutil.rmtree(copy, ignore_errors=True)
+                  shutil.copytree(pkg, copy)
+                  ft.sign_package(copy, key)
+                  import json as _json
+                  manifest = _json.loads((copy / 'engine-component.json').read_text(encoding='utf-8-sig'))
+                  is_shape = bool(manifest.get('shape'))
+                  entry = ft.pack_engine(copy, OUT / ('shapes' if is_shape else 'engine'))
+                  print('engine:', entry.get('platform'), entry.get('backend'), entry.get('shape', 'main'), entry['version'], entry['size'] // 1048576, 'MB')
+                  shutil.rmtree(copy.parent, ignore_errors=True)
+
+          # the signed feed: engine member = the main engine, shape_engines = nemochonk
+          ft.build_feed(out=OUT, sequence=int(os.environ['SEQUENCE']), key=key,
+                        engine_dir=OUT / 'engine', shapes_dir=OUT / 'shapes',
+                        control_dir=OUT / 'control',
+                        channel='stable', expires_days=365)
+          print('feed written')
+          PY
+        env:
+          VERSION: ${{ inputs.version }}
+          SEQUENCE: ${{ inputs.sequence }}
+
+      - name: Verify the feed (signature and hashes, public key derived from the secret)
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys, hashlib
+          from pathlib import Path
+          REPO = Path('.').resolve()
+          sys.path.insert(0, str(REPO / 'terminal'))
+          from strata_control import signing
+          key = json.loads(os.environ['FEED_KEY'])
+          kid = signing.key_id_of(base64.b64decode(key['public']))
+          pub = {'keys': [{'key_id': kid, 'alg': 'ed25519', 'public': key['public']}]}
+          Path('.verify-trust.json').write_text(json.dumps(pub, indent=1))
+          print('verifying with key', kid)
+          PY
+          python3 tools/packaging/feed_tool.py verify-feed release-feed --pub .verify-trust.json
+          rm -f .verify-trust.json
+
+      - name: Write test-trust.json (the public half, for installers)
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys, hashlib
+          from pathlib import Path
+          sys.path.insert(0, str(Path('.').resolve() / 'terminal'))
+          from strata_control import signing
+          key = json.loads(os.environ['FEED_KEY'])
+          kid = signing.key_id_of(base64.b64decode(key['public']))
+          trust = {'keys': [{'key_id': kid, 'alg': 'ed25519', 'public': key['public']}]}
+          Path('release-feed/test-trust.json').write_text(json.dumps(trust, indent=1) + '\n')
+          print('key_id:', kid)
+          PY
+
+      - name: Write install.sh with this fork's feed baked in
+        run: |
+          sed "s#https://github.com/Niko1221/Strata/releases/latest/download#https://github.com/mrekin/Strata_sm_75/releases/latest/download#" tools/packaging/install.sh > release-feed/install.sh
+          chmod +x release-feed/install.sh
+          grep -n 'mrekin/Strata_sm_75' release-feed/install.sh | head -n 2
+
+      - name: Create the release and upload
+        run: |
+          NOTES="Signed sm_75 fork release.
+
+          Install (Linux x86_64):
+
+              curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh
+              curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/test-trust.json -o trust.json
+              STRATA_UPDATE_TRUSTED_KEYS=trust.json sh install.sh
+
+          Engines in this feed: strata (CUDA 13, sm_75) and strata-nemochonk (CUDA 13, sm_75, sm_75 prefill MMA + split-GGUF + MXFP4_BLK experts). Models download from Hugging Face as usual."
+          gh release create "${{ inputs.version }}" --title "${{ inputs.version }} (sm_75 fork)" --notes "$NOTES" --latest
+          gh release upload "${{ inputs.version }}" release-feed/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Summary
+        run: |
+          {
+            echo '## Release ${{ inputs.version }}'
+            echo ''
+            echo '```'
+            ls -la release-feed/
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
