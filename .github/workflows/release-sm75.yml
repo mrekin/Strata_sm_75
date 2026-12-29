@@ -56,6 +56,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Trust the checkout (git safe.directory; the container user differs from the checkout's owner)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse HEAD
+
       - name: Check the signing key is present
         run: |
           test -n "$FEED_KEY" || { echo "::error::Repository secret FEED_KEY is not set (Settings → Secrets and variables → Actions → New repository secret; paste the whole feed-key.json)"; exit 1; }
