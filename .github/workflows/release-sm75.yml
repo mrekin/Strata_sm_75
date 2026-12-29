@@ -73,7 +73,7 @@ jobs:
         run: |
           VARIANT=cuda13 ARCHS=75 \
           OUT=out-engine-cuda13 BUILD=build-engine-cuda13 \
-          STRATA_CMAKE_EXTRA="-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13" \
+          STRATA_CMAKE_EXTRA="-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13 -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_SKIP_BUILD_RPATH=OFF -DCMAKE_INSTALL_RPATH=\$ORIGIN" \
           sh tools/packaging/build_cuda_linux.sh
 
       - name: Build the NemoChonk engine (cuda13, sm_75)
