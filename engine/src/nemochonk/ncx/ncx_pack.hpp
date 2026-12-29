@@ -79,9 +79,10 @@ struct Tensor {
     std::string name, fmt;
     int code = 0;
     std::vector<int64_t> shape;
-    uint64_t off = 0;    // absolute file offset
+    uint64_t off = 0;    // offset within the selected shard (absolute file offset for .strata)
     uint64_t bytes = 0;
     bool fwht = false;
+    int shard_idx = -1;  // GGUF shard; -1 for .strata and synthesized tensors
     int synth_idx = -1;  // >= 0: lives in Pack::synth_bufs[synth_idx] (GGUF load-time permuted/derived tensors)
     int64_t rows() const { return shape.size() >= 2 ? shape[0] : 1; }
     int64_t cols() const { return shape.empty() ? 0 : shape.back(); }
@@ -91,8 +92,10 @@ struct Tensor {
 struct Expert {
     uint8_t c1 = 0, c2 = 0;   // codec of w1 [4096,768] and w2 [768,4096]
     uint16_t flags = 0;       // bit0 w1 fwht128, bit1 w2 fwht128
-    uint64_t off = 0;         // absolute file offset of w1 (or combined slab for .strata)
-    uint64_t w2_file_off = 0; // absolute file offset of w2 (for .strata: off + w2off; for .gguf: ffn_down_exps slice)
+    uint64_t off = 0;         // offset of w1 in its shard (or combined slab for .strata)
+    uint64_t w2_file_off = 0; // offset of w2 in its shard (for .strata: off + w2off)
+    int w1_shard_idx = -1, w2_shard_idx = -1;
+    bool gguf_mxfp4_blk = false;  // GGUF type 39: convert to native OCP MXFP4 while reading
     uint32_t bytes = 0, w2off = 0, lid = 0;
     uint32_t w1_raw_bytes = 0, w2_raw_bytes = 0;
     float p_hit = 0;
@@ -107,7 +110,16 @@ struct S5Record {
 };
 
 struct Pack {
+    struct Shard {
+        std::string path;
+        const uint8_t* map = nullptr;
+        uint64_t size = 0;
+        int fd = -1;
+        void* win_file = nullptr;
+        void* win_map = nullptr;
+    };
     std::string path;
+    std::vector<Shard> shards;  // GGUF shards; the legacy single-file fields below remain for .strata
     const uint8_t* map = nullptr;
     uint64_t size = 0;
     int fd = -1;
@@ -144,12 +156,23 @@ struct Pack {
     const uint8_t* ptr(const Tensor& t) const {
         if (t.synth_idx >= 0) return synth_bufs[(size_t)t.synth_idx].data();
         if (sec1buf && t.off >= sec_off[1] && t.off + t.bytes <= sec_off[1] + sec_len[1]) return sec1buf + (t.off - sec_off[1]);
+        if (t.shard_idx >= 0) {
+            if ((size_t)t.shard_idx >= shards.size() || !shards[(size_t)t.shard_idx].map) return nullptr;
+            return shards[(size_t)t.shard_idx].map + t.off;
+        }
         return map + t.off;
     }
     bool read_sec1(std::string& err, int threads = 4);
     void release_sec1();
-    // read [off, off+n) of the file with pread (sequential/large requests, no page-fault storm)
+    // read [off, off+n) of the legacy single file with pread (sequential/large requests, no page-fault storm)
     bool pread_all(void* dst, uint64_t off, uint64_t n) const;
+    bool pread_shard(int shard_idx, void* dst, uint64_t off, uint64_t n) const;
+    // A direct mmap pointer is valid only for an already-native expert layout. GGUF type 39 needs conversion.
+    const uint8_t* expert_ptr(const Expert& x, bool w2) const;
+    bool has_gguf_mxfp4() const {
+        for (const auto& x : experts) if (x.gguf_mxfp4_blk) return true;
+        return false;
+    }
     // read one expert slab (contiguous for .strata; separate w1 + w2 slices packed into [0, w2off) + [w2off, bytes) for .gguf)
     bool pread_expert(const Expert& x, void* dst) const;
     const Expert& expert(int moe_slot, int e) const { return experts[(size_t)moe_slot * (size_t)n_experts + (size_t)e]; }

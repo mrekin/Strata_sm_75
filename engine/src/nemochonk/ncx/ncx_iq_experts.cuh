@@ -501,13 +501,31 @@ __global__ void __launch_bounds__(256) k_iq_w2_dedup(
 }
 
 // ============================================================================
-// 3. Grouped INT8 Tensor Core Prefill (T>=32, sm_80+) & Grouped dp4a Fallback (sm_70/sm_75)
+// 3. Grouped INT8 Tensor Core Prefill (T>=32, sm_75 m8n8k16 / sm_80+ m16n8k32 & m16n8k16) & Grouped dp4a Fallback (<sm_75)
 // ============================================================================
+// Turing (sm_75) has no m16n8k32 / m16n8k16 with s8 operands; its INT8 MMA is m8n8k16.
+// The four (or two) m8n8k16 sub-products cover the same A/B/C fragment mapping as the
+// Ampere instruction (the m16n8k32 fragment a0/a1 = rows 0-7/8-15 k 0-15, a2/a3 = k 16-31;
+// b0 = k 0-15, b1 = k 16-31), and the int32 sums are exact in any order.
+__device__ __forceinline__ void iq_mma8_s8(int& c0, int& c1, uint32_t a, uint32_t b) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};\n"
+                 : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
+#else
+    (void)c0; (void)c1; (void)a; (void)b;
+#endif
+}
+
 __device__ __forceinline__ void iq_mma_s8_m16n8k32(int (&c)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#elif __CUDA_ARCH__ >= 750
+    iq_mma8_s8(c[0], c[1], a0, b0);
+    iq_mma8_s8(c[0], c[1], a2, b1);
+    iq_mma8_s8(c[2], c[3], a1, b0);
+    iq_mma8_s8(c[2], c[3], a3, b1);
 #else
     (void)c; (void)a0; (void)a1; (void)a2; (void)a3; (void)b0; (void)b1;
 #endif
@@ -518,6 +536,9 @@ __device__ __forceinline__ void iq_mma_s8_m16n8k16(int (&c)[4], uint32_t a0, uin
     asm volatile("mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
                  : "r"(a0), "r"(a1), "r"(b0));
+#elif __CUDA_ARCH__ >= 750
+    iq_mma8_s8(c[0], c[1], a0, b0);
+    iq_mma8_s8(c[2], c[3], a1, b0);
 #else
     (void)c; (void)a0; (void)a1; (void)b0;
 #endif
@@ -743,7 +764,7 @@ __global__ void __launch_bounds__(256) k_iq_tc_w1(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ zq, const float2* __restrict__ zd, int K10, float clamp_scale, int8_t* __restrict__ aq) {
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 750
     constexpr int PLANE = (8 * NT) * IQ_TC_XS1;
     const int rtile = blockIdx.x & 31;
     const int it = blockIdx.x >> 5;
@@ -821,7 +842,7 @@ __global__ void __launch_bounds__(256) k_iq_tc_w2(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ aq, float* __restrict__ y) {
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 750
     constexpr int ROWS = 768, COLS = 4096, PLANE = (8 * NT) * IQ_TC_XS2;
     const int it = blockIdx.x / 6;
     const int rtile = blockIdx.x - it * 6;
@@ -1087,7 +1108,7 @@ static int8_t* g_iq_zq[16] = {};
 static float2* g_iq_zd[16] = {};
 static int g_iq_zq_cap[16] = {};
 
-inline bool device_has_sm80(int dev) {
+inline int device_sm(int dev) {
     static int sm_cache[16] = {};
     if (sm_cache[dev] == 0) {
         int maj = 0, min = 0;
@@ -1095,7 +1116,16 @@ inline bool device_has_sm80(int dev) {
         cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
         sm_cache[dev] = maj * 10 + min;
     }
-    return sm_cache[dev] >= 80;
+    return sm_cache[dev];
+}
+
+inline bool device_has_sm80(int dev) { return device_sm(dev) >= 80; }
+inline bool device_has_tc_s8(int dev) {
+    const int sm = device_sm(dev);
+    if (sm >= 80) return true;
+    if (sm < 75) return false;
+    static const bool tc75 = [] { const char* v = std::getenv("NCX_IQ_TC75"); return v == nullptr || std::atoi(v) != 0; }();
+    return tc75;
 }
 
 template <int NT>
@@ -1202,9 +1232,9 @@ inline void launch_iq_experts(
     // 1. Prefill (T >= 16): grouped INT8 Tensor Core (sm_80+) or grouped dp4a (sm_70/sm_75)
     static const int grp_env = std::getenv("NCX_IQ_GROUPED") ? std::atoi(std::getenv("NCX_IQ_GROUPED")) : 1;
     if (grp_env != 0 && g_cur_T >= 16) {
-        if (device_has_sm80(dev)) {
-            if (g_cur_T >= 512) launch_iq_tc_chain<4>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
-            else                launch_iq_tc_chain<2>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
+        if (device_has_tc_s8(dev)) {
+            if (g_cur_T >= 512 && device_has_sm80(dev)) launch_iq_tc_chain<4>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
+            else                                       launch_iq_tc_chain<2>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
         } else {
             launch_iq_dp4a_grouped(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
         }

@@ -12,6 +12,7 @@
 //   ncx dumptaps --model PACK --ids ... --taps DIR    streams after every block (first 24 tokens), float32
 #include "nc_kernels.cuh"
 #include "nc_sampling.hpp"
+#include "nc_tekken.hpp"
 #include "strata/core/serve_stop_bound.hpp"
 #include "ncx_arch.hpp"
 #include "ncx_prefill_clamp.hpp"
@@ -20,6 +21,7 @@
 #include "ncx_kvarena.hpp"
 #include "ncx_kv_stream.hpp"
 #include "ncx_pack.hpp"
+#include "../nc_gguf.hpp"  // tdiag: GGUF reference dequant for tensor-level validation
 #include "ncx_elastic_hip.hpp"
 #include "ncx_peer.hpp"
 #include "ncx_sm120.hpp"
@@ -226,7 +228,7 @@ constexpr int DQ = GDP_HEADS * GDP_QK, DK = GDP_HEADS * GDP_HH * GDP_QK, DV = GD
 constexpr int DD = GDP_HEADS, DB = GDP_HEADS * GDP_HH;
 constexpr int GDP_FUSED = DQ + DK + DV + DG + DD + DB;  // 18528
 constexpr int ATT_HEADS = 16, ATT_HD = 256, IDX_HEADS = 4, IDX_HD = 128, DSA_TOPK = 2048, IDX_TILE = 32;
-constexpr float EPS = 1e-5f, DSA_EPS = 1e-6f, CLAMP = 16.0f, MAX_FORGET = 0.1f, ROUTED_SCALE = 3.16f;
+constexpr float EPS = 1e-5f, DSA_EPS = 1e-6f, CLAMP = 16.0f, MAX_FORGET = 0.1f, ROUTED_SCALE = 3.0f;  // GGUF: expert_weights_scale = 3
 
 static bool pp_dp4a_requested(bool arch_default = false) {
 #if defined(STRATA_USE_HIP)
@@ -764,6 +766,14 @@ struct Engine {
     };
     bool pp_lm_on = false;
     bool pp_super_had_prev = false;
+    // Opt-in diagnostics for the sm_75 pool/prefill path. Defaults preserve the original behavior.
+    // NCX_PP_LAYER_CB_NO_WAIT=1 is a diagnostic: the callback only reports progress/checks STOP, and rollback
+    // still synchronizes both streams before restoring state. NCX_PP_COPY_PROF=1 collects copy telemetry.
+    bool pp_copy_prof = std::getenv("NCX_PP_COPY_PROF") != nullptr;
+    uint64_t pp_copy_rounds = 0, pp_copy_groups = 0;
+    uint64_t pp_copy_experts = 0, pp_copy_bytes = 0;
+    double pp_copy_issue_s = 0, pp_copy_wait_s = 0;
+    std::map<int, uint64_t> pp_copy_counts;
     int pp_super_T = 0;              // super-batch token capacity (>= pp_T; S = ceil(pp_super_T / pp_T) chunks)
     size_t pp_borrow_start = 0;      // byte offset of borrowed tail in tier.d_pool
     size_t pp_arena_lo = 0, pp_arena_hi = 0;
@@ -945,6 +955,16 @@ struct Engine {
                || arch.cls == ncx::ArchClass::VOLTA || arch.cls == ncx::ArchClass::RDNA4 || arch.cls == ncx::ArchClass::RDNA3 || arch.cls == ncx::ArchClass::RDNA2;
     }
     int idx_tile() const {
+        // NCX_IDX_TILE=N: override the score-row tile (defaults: 8 @ >=512k ctx, 16 @ >=256k, else IDX_TILE).
+        // At 1M ctx the default tile (8) makes dyn_tile ~15 mid-prefill, which is BELOW the fast indexer
+        // kernel's T>=8 gate -> the second half of a 534k prefill fell back to the fused nc_dsa_indexer_topk
+        // path (dsa_fused 0.176 ms/token). A 32-row tile keeps fit >= 32 up to 1M ctx (needs 128 MB scores
+        // scratch instead of 32 MB).
+        static const int ov = []() {
+            const char* e = getenv("NCX_IDX_TILE");
+            return e ? atoi(e) : 0;
+        }();
+        if (ov > 0) return ov;
         if (max_ctx >= 524288) return 8;
         if (max_ctx >= 262144) return 16;
         return IDX_TILE;
@@ -2235,7 +2255,9 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         ncx_mem_info(&fb, &tb);
         used0 = tb - fb;  // CUDA context + cuBLAS handle
     }
-    ncx::set_gguf_iq_experts(pack.is_gguf);
+    // GGUF IQ expert decoder is only for IQ-quantized slabs; MXFP4 slabs are converted to
+    // native OCP layout in pread_expert and decoded by the MXFP4 path (grouped/dp4a kernels).
+    ncx::set_gguf_iq_experts(pack.is_gguf && !pack.has_gguf_mxfp4());
     if (pack.is_gguf && !std::getenv("NCX_W2P")) {
         // Measured across BW_BIG (5090), BW_SMALL (5060 Ti), ADA (4090), AMPERE (3090/3060), TURING (2080 Ti), VOLTA (V100):
         // W2P=2 wins for raw IQ experts (more CTAs/SM for LUT latency hiding); FULL 100% R4 overrides to W2P=4 in setup_experts().
@@ -2553,7 +2575,8 @@ void Engine::alloc_row_scratch(size_t T) {
     static const bool mqa_wr_env = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
     static const bool no_grp_env = std::getenv("NCX_NO_GROUPED") != nullptr && std::atoi(std::getenv("NCX_NO_GROUPED")) != 0;
     const bool skip_gdp_split = !pack.is_gguf && pp_aliasing && gdp_fast_env && GDP_QK == 128 && GDP_V == 64 && GDP_HH == 3;
-    const bool compact_split = pp_aliasing && mqa_wr_env && (T > 8) && (kv_type == NcKvType::BF16) && (ATT_HEADS == 16);
+    const bool mqa_kv_ok = kv_type == NcKvType::BF16 || (arch.sm >= 75 && (kv_type == NcKvType::Q8_0 || kv_type == NcKvType::Q4_0));
+    const bool compact_split = pp_aliasing && mqa_wr_env && (T > 8) && mqa_kv_ok && (ATT_HEADS == 16);
     const size_t mqa_split_slots = compact_split ? size_t{256} : split_slots;  // keep 8x32 split scratch for prefill_super tail chunks (Tc <= 8)
     const bool bw_active = (acfg.bw_experts && !(std::getenv("NCX_BW") && std::atoi(std::getenv("NCX_BW")) == 0)) ||
                            (std::getenv("NCX_BW") && std::atoi(std::getenv("NCX_BW")) != 0);
@@ -3613,6 +3636,14 @@ void Engine::setup_experts() {
         }
         if (cpu_env) thr = std::atoi(cpu_env);
         if (const char* v = std::getenv("NCX_CPU_ADMIT")) cpu_admit = std::max(1, std::atoi(v));
+        if (thr > 0 && pack.has_gguf_mxfp4()) {
+            // GGUF type 39 has a different nibble layout from native OCP MXFP4. The converted
+            // slabs are valid in VRAM/pinned/pageable tiers, but a raw PACK pointer is not a CPU-expert input.
+            std::fprintf(stderr, "[ncx] CPU experts disabled for GGUF MXFP4_BLK (use converted GPU slabs)\n");
+            thr = 0;
+            cpu_max_pinned = 0;
+            cpu_max_pageable = 0;
+        }
         if (thr > 0) {
             const size_t cpu_t = (size_t)std::max(1, std::min(Tmax, 8));  // CPU experts only run on decode_like (T <= 8): saves ~60 MiB VRAM vs sizing to Tmax=2048
             cpool.reset(new ncx::NcxCpuExpertPool(thr, pack.e8p));
@@ -4306,6 +4337,10 @@ bool Engine::ensure_kv_for(int tokens) {
 // from the coldest hot expert slots. Returns the per-chunk size C (Tmax when borrow is not possible / not useful).
 int Engine::pp_begin(int n_tokens, int tmax, bool allow_super) {
     if (pp_on) return pp_T;
+    pp_copy_rounds = pp_copy_groups = 0;
+    pp_copy_experts = pp_copy_bytes = 0;
+    pp_copy_issue_s = pp_copy_wait_s = 0;
+    pp_copy_counts.clear();
     tmax = ncx::clamp_prefill_tmax(tmax, Tmax);
     if (kv_elastic && pos + n_tokens <= max_ctx) {
         if (!ensure_kv_for(pos + n_tokens)) { std::fprintf(stderr, "elastic KV: out of memory growing to %d tokens\n", pos + n_tokens); std::exit(5); }
@@ -4656,6 +4691,19 @@ void Engine::pp_end() {
     pp_super_T = 0;
     Tcap = Tmax;
     CK(cudaStreamSynchronize(stc));
+    if (pp_copy_prof) {
+        uint64_t repeated = 0;
+        for (const auto& item : pp_copy_counts) {
+            if (item.second > 1) repeated += item.second - 1;
+        }
+        std::fprintf(stderr,
+                     "[pp-pool] copy prof: rounds=%llu groups=%llu expert_fetches=%llu unique=%zu repeated=%llu bytes=%.3f GiB\n",
+                     (unsigned long long)pp_copy_rounds, (unsigned long long)pp_copy_groups,
+                     (unsigned long long)pp_copy_experts, pp_copy_counts.size(),
+                     (unsigned long long)repeated, (double)pp_copy_bytes / 1073741824.0);
+        std::fprintf(stderr, "[pp-pool] copy prof: host issue %.3f s, callback host wait %.3f s\n",
+                     pp_copy_issue_s, pp_copy_wait_s);
+    }
     const size_t stg_written_lo = pp_borrow_start;
     const size_t stg_written_hi = (pp_stg_used_hi > pp_old_nslots)
         ? (pp_borrow_start + (size_t)(pp_stg_used_hi - pp_old_nslots) * tier.slot_bytes)
@@ -4849,6 +4897,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                                   std::vector<std::vector<uint8_t>>* ckpt_blobs,
                                   const std::function<bool(int, int)>& layer_cb) {
     if (chunks.empty()) return true;
+    if (pp_copy_prof) ++pp_copy_rounds;
     const int S = (int)chunks.size();
     int M_tot = 0;
     for (const auto& ch : chunks) M_tot += ch.len;
@@ -4881,6 +4930,8 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     }
     // Step 1: inter-layer double-buffered staging runner across ALL MoE layers
     static const bool nocopy = std::getenv("NCX_PP_NOCOPY") != nullptr;
+    static const bool layer_cb_no_wait = std::getenv("NCX_PP_LAYER_CB_NO_WAIT") != nullptr &&
+                                         std::atoi(std::getenv("NCX_PP_LAYER_CB_NO_WAIT")) != 0;
     const int n_stg = (int)pp_stg_groups.size();
     int next_stg = 0;
     auto issue_stg = [&]() {
@@ -4889,10 +4940,22 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         const PPStgGroup& grp = pp_stg_groups[(size_t)gi];
         const int h = grp.half;
         if (gi >= 2 || pp_super_had_prev) CK(cudaStreamWaitEvent(stc, ev_comp[h], 0));
+        const double issue_t0 = pp_copy_prof ? now_s() : 0.0;
         if (!nocopy) fetch_experts_batch(grp.gs.data(), grp.slots.data(), (int)grp.gs.size(), stc);
         for (int s : grp.slots) if (s + 1 > pp_stg_used_hi) pp_stg_used_hi = s + 1;
         tier.misses += grp.gs.size();
         tier.scratch_fetch += grp.gs.size();
+        if (pp_copy_prof) {
+            ++pp_copy_groups;
+            pp_copy_issue_s += now_s() - issue_t0;
+            if (!nocopy) {
+                pp_copy_experts += grp.gs.size();
+                for (int g : grp.gs) {
+                    ++pp_copy_counts[g];
+                    pp_copy_bytes += (uint64_t)pack.experts[(size_t)g].bytes;
+                }
+            }
+        }
         CK(cudaEventRecord(ev_cp[h], stc));
     };
 #if !defined(STRATA_USE_HIP)
@@ -4957,7 +5020,11 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     };
     for (int li = 0; li < nl; ++li) {
         if (layer_cb && li >= 2) {
-            CK(cudaEventSynchronize(ev_super_ly[(li - 2) & 1]));
+            const double wait_t0 = pp_copy_prof ? now_s() : 0.0;
+            // The serve callback only checks STOP and prints progress. The opt-in diagnostic removes
+            // this host wait; on STOP the rollback path still synchronizes st and stc before restore.
+            if (!layer_cb_no_wait) CK(cudaEventSynchronize(ev_super_ly[(li - 2) & 1]));
+            if (pp_copy_prof) pp_copy_wait_s += now_s() - wait_t0;
             if (!layer_cb(li - 1, nl)) {
                 CK(cudaStreamSynchronize(st));
                 CK(cudaStreamSynchronize(stc));
@@ -5202,7 +5269,7 @@ void Engine::fetch_expert(int g, int slot, cudaStream_t cs) {
         } else {
             // cudaMemcpy accepts ordinary pageable and mapped PACK sources and performs its own driver staging.
             const uint8_t* src = home == HOME_PAGEABLE ? tier.h_pageable.data() + tier.pageable_off[(size_t)g]
-                                                       : pack.map + x.off;
+                                                       : pack.expert_ptr(x, false);
             CK(cudaMemcpy(tier.d_pool + tier.slot_off[(size_t)slot], src, x.bytes, cudaMemcpyHostToDevice));
         }
         tier.fetch_bytes += x.bytes;
@@ -5705,13 +5772,15 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
             const TierHome home = source_home(g);
             const uint8_t* slab = home == HOME_PINNED ? tier.h_pin + tier.pin_off[(size_t)g]
                                   : home == HOME_PAGEABLE ? tier.h_pageable.data() + tier.pageable_off[(size_t)g]
-                                                          : pack.map + x.off;
+                                                          : pack.expert_ptr(x, false);
             if (home == HOME_PACK) {
                 ++tier.ssd_reads;
                 if (pack.is_gguf) {
-                    // P13: GGUF stores w1 and w2 in separate tensors; prefetch both exact file ranges.
-                    ncx_prefetch_mmap(pack.map + x.off, x.w1_raw_bytes);
-                    ncx_prefetch_mmap(pack.map + x.w2_file_off, x.w2_raw_bytes);
+                    // P13: GGUF stores w1 and w2 in separate tensors and possibly in separate shards.
+                    const uint8_t* w1_ptr = pack.expert_ptr(x, false);
+                    const uint8_t* w2_ptr = pack.expert_ptr(x, true);
+                    if (w1_ptr) ncx_prefetch_mmap(w1_ptr, x.w1_raw_bytes);
+                    if (w2_ptr) ncx_prefetch_mmap(w2_ptr, x.w2_raw_bytes);
                 } else {
                     ncx_prefetch_mmap(slab, x.bytes);
                 }
@@ -5719,7 +5788,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
             for (int p : by_e[(size_t)e]) {
                 ncx::NcxCpuExpertJob j;
                 j.slab = slab;
-                j.w2_ptr = (home == HOME_PACK && pack.is_gguf) ? (pack.map + x.w2_file_off) : nullptr;
+                j.w2_ptr = (home == HOME_PACK && pack.is_gguf) ? pack.expert_ptr(x, true) : nullptr;
                 j.w2off = h_tab_meta[(size_t)g].w2off;
                 j.c1 = h_tab_meta[(size_t)g].c1;
                 j.c2 = h_tab_meta[(size_t)g].c2;
@@ -6336,8 +6405,17 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo) {
                 if (det_topk) {
                     if (topk_fast && T <= 8 && ncx::launch_topk_par(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
                                                                     d_idx_topk_scratch, idx_topk_scratch_words, st)) {}
-                    else if (topk_fast) ncx::launch_topk_det_fast(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
-                    else ncx::launch_topk_det(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                    else if (topk_fast) {
+                        // NCX_TOPK_MB=1: multi-block radix top-k for small T (decode / spec verify) — splits each
+                        // row over 16 blocks; the single-block kernel is latency-bound at long ctx (5.9-7.5 ms/token
+                        // @534k depth). Bitwise-identical selection; falls back for T>4 or short ctx.
+                        static const bool topk_mb = std::getenv("NCX_TOPK_MB") && std::atoi(std::getenv("NCX_TOPK_MB")) != 0;
+                        const bool mb_ok = topk_mb && tc <= 4 && (p0 + t0) >= DSA_TOPK &&
+                            ncx::launch_topk_det_fast_mb(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                        if (!mb_ok) ncx::launch_topk_det_fast(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                    } else {
+                        ncx::launch_topk_det(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                    }
                 }
             }
             if (!det_topk) ncx::launch_sort_topk_rows(d_idx_topk, T, DSA_TOPK, st);
@@ -6415,7 +6493,11 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo) {
                              d_dsa_o + (size_t)t0 * ATT_HEADS * ATT_HD,
                              d_split_o, d_split_ml, p0 + t0, tb, ATT_HEADS, ATT_HD, st, nullptr, kv_type, sm80);
         }
-    } else if (!(mqa_wr && !eff_kv_is_host && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)eff_kc, (const bf16*)eff_vc, eff_sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
+    } else if (!(mqa_wr && !eff_kv_is_host && kv_type != NcKvType::FP8 && T > 8 &&
+                 ncx::launch_mqa_prefill_whole_row(d_dsa_q, eff_kc, eff_vc, eff_sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS,
+                                                   nc_device_sm_version(0),
+                                                   (kv_type == NcKvType::BF16) ? 0 : (kv_type == NcKvType::Q8_0 ? 1 : (kv_type == NcKvType::Q4_0 ? 2 : -1)),
+                                                   st))) {
         const size_t need_split_slots = (T <= 8) ? (size_t)T * 32 : ((T <= 16 && p0 + T >= 512) ? (size_t)T * 4 : (size_t)T);
         if (!d_split_o || !d_split_ml || need_split_slots > split_slots_cap) {
             std::fprintf(stderr, "[ncx] FATAL: MQA fallback split scratch insufficient (T=%d, p0=%d, pp_on=%d, need=%zu, cap=%zu, ptrs=%p/%p)\n",
@@ -7032,6 +7114,127 @@ int cmd_info(const std::string& model, bool kv) {
     return 0;
 }
 
+// tdiag: tensor-level validation of a GGUF pack (no GPU). Prints metadata for key tensors, decodes the
+// embedding + a few trunk tensors with the GGUF reference dequant and reports NaN/finite stats, and checks
+// that a converted MXFP4 expert slab is non-zero. Used to localise the all-NaN residual stream.
+static strata::nemochonk::NcQuantType tdiag_qtype(int code) {
+    using NQ = strata::nemochonk::NcQuantType;
+    switch (code) {
+        case ncx::C_BF16: return NQ::BF16;
+        case ncx::C_F32:  return NQ::F32;
+        case ncx::C_Q8_0: return NQ::Q8_0;
+        case ncx::C_Q4_K: return NQ::Q4_K;
+        case ncx::C_MXFP4: return NQ::MXFP4_BLK;
+        default: return NQ::UNKNOWN;
+    }
+}
+static void tdiag_report(const char* label, const float* v, int n) {
+    long nan = 0, inf = 0, zero = 0, fin = 0;
+    float mn = 1e30f, mx = -1e30f;
+    for (int i = 0; i < n; ++i) {
+        float x = v[i];
+        if (std::isnan(x)) { ++nan; continue; }
+        if (std::isinf(x)) { ++inf; continue; }
+        if (x == 0.0f) ++zero;
+        if (x < mn) mn = x;
+        if (x > mx) mx = x;
+        ++fin;
+    }
+    std::printf("  %-34s n=%d nan=%ld inf=%ld zero=%ld min=%.4g max=%.4g %s\n", label, n, nan, inf, zero,
+                fin ? mn : 0.0f, fin ? mx : 0.0f, (nan || inf) ? "<< NON-FINITE" : "");
+}
+int cmd_tdiag(const std::string& model, const std::vector<int>& ids) {
+    ncx::Pack p;
+    std::string err;
+    if (model.empty() || !p.open(model, err)) { std::fprintf(stderr, "tdiag: %s\n", err.c_str()); return 1; }
+    std::printf("pack: %s  is_gguf=%d  tensors=%zu  moe=%zu  experts=%d\n", model.c_str(), (int)p.is_gguf,
+                p.tensors.size(), p.moe_ids.size(), p.n_experts);
+    const char* keys[] = {"tok_embeddings.weight", "output.weight", "norm.weight",
+                          "layers.0.attention_norm.weight", "layers.0.attention.wq.weight", "layers.0.attention.wk.weight",
+                          "layers.0.attention.wv.weight", "layers.0.attention.wo.weight", "layers.0.attention.wgate.weight",
+                          "layers.0.attention.wdecay.weight", "layers.0.attention.wbeta.weight", "layers.0.attention.w_conv1d.weight",
+                          "layers.0.ffn_norm.weight", "layers.0.gate.weight", "layers.0.shared_experts.w1.weight"};
+    for (const char* k : keys) {
+        const ncx::Tensor* t = p.find(k);
+        if (!t) { std::printf("  %-40s MISSING\n", k); continue; }
+        std::printf("  %-40s code=%d fmt=%s shape=[%lld,%lld] off=%llu bytes=%llu shard=%d fwht=%d synth=%d\n", k, t->code,
+                    t->fmt.c_str(), (long long)t->rows(), (long long)t->cols(), (unsigned long long)t->off,
+                    (unsigned long long)t->bytes, t->shard_idx, (int)t->fwht, t->synth_idx);
+    }
+    // Decode the embedding rows for the prompt tokens with the GGUF reference dequant.
+    const ncx::Tensor* et = p.find("tok_embeddings.weight");
+    if (et) {
+        const int H = 3072;
+        const uint8_t* base = p.ptr(*et);
+        const int64_t cols = et->shape.size() >= 2 ? et->shape[1] : H;
+        std::printf("embedding: cols=%lld row_bytes=%llu\n", (long long)cols,
+                    (unsigned long long)ncx::matrix_bytes(et->code, 1, (uint64_t)cols));
+        std::vector<float> row((size_t)cols);
+        int shown = 0;
+        for (int id : ids) {
+            if (shown++ >= 4) break;
+            if (id < 0 || id >= 262144) { std::printf("  emb id %d out of range\n", id); continue; }
+            const uint8_t* rp = base + (size_t)id * ncx::matrix_bytes(et->code, 1, (uint64_t)cols);
+            bool ok = strata::nemochonk::nc_dq::dequant_row_f32(tdiag_qtype(et->code), rp, row.data(), (int64_t)cols);
+            std::printf("  emb row id=%d dequant_ok=%d: ", id, (int)ok);
+            tdiag_report("emb", row.data(), (int)cols);
+        }
+    }
+    // Decode row 0 of the trunk tensors that drive attention / GDP / routing / shared expert.
+    for (const char* k : {"layers.0.attention_norm.weight", "layers.0.attention.wq.weight", "layers.0.attention.wk.weight",
+                          "layers.0.attention.wv.weight", "layers.0.attention.wo.weight", "layers.0.attention.wgate.weight",
+                          "layers.0.attention.wdecay.weight", "layers.0.attention.wbeta.weight", "layers.0.ffn_norm.weight",
+                          "layers.0.gate.weight", "layers.0.shared_experts.w1.weight"}) {
+        const ncx::Tensor* t = p.find(k);
+        if (!t) { std::printf("  trunk row0 %-40s MISSING\n", k); continue; }
+        const int64_t cols = t->shape.size() >= 2 ? t->shape.back() : 1;
+        const uint8_t* base = p.ptr(*t);
+        if (!base) { std::printf("  trunk row0 %-40s null ptr\n", k); continue; }
+        std::vector<float> row((size_t)cols, 0.0f);
+        bool ok = strata::nemochonk::nc_dq::dequant_row_f32(tdiag_qtype(t->code), base, row.data(), (int64_t)cols);
+        std::printf("  trunk row0 %-40s code=%d dequant_ok=%d: ", k, t->code, (int)ok);
+        if (ok) tdiag_report(k, row.data(), (int)cols);
+        else std::printf("(code %d not in reference dequant table)\n", t->code);
+    }
+    // Expert slab 0: read the converted slab and check it is non-zero; compare a native-style decode of w1 row 0.
+    if (!p.experts.empty()) {
+        const ncx::Expert& x = p.experts[0];
+        std::printf("expert0: c1=%d c2=%d gguf_blk=%d bytes=%u w2off=%u w1_raw=%u w2_raw=%u shard1=%d shard2=%d\n",
+                    x.c1, x.c2, (int)x.gguf_mxfp4_blk, x.bytes, x.w2off, x.w1_raw_bytes, x.w2_raw_bytes,
+                    x.w1_shard_idx, x.w2_shard_idx);
+        std::vector<uint8_t> slab(x.bytes);
+        if (p.pread_expert(x, slab.data())) {
+            size_t nz = 0;
+            for (uint8_t b : slab) if (b) ++nz;
+            std::printf("  slab non-zero bytes: %zu / %zu (%.1f%%)\n", nz, slab.size(), 100.0 * nz / slab.size());
+            // Native MXFP4 w1 row 0: [packed nibbles 4096*384][scales 4096*24]. Decode row 0 (K=768 -> 24 blocks).
+            if (x.c1 == ncx::C_MXFP4) {
+                const int K = 768, nb = K / 32;
+                const uint8_t* pk = slab.data();
+                const uint8_t* sc = slab.data() + (size_t)4096 * (K / 2);
+                static const float lut[16] = {0,0.5f,1,1.5f,2,3,4,6, 0,-0.5f,-1,-1.5f,-2,-3,-4,-6};
+                std::vector<float> out(K);
+                for (int b = 0; b < nb; ++b) {
+                    const float s = strata::nemochonk::nc_dq::e8m0_to_f32(sc[b]);
+                    for (int j = 0; j < 16; ++j) {
+                        const uint8_t byte = pk[b * 16 + j];
+                        out[b * 32 + 2 * j]     = s * lut[byte & 0xF];
+                        out[b * 32 + 2 * j + 1] = s * lut[byte >> 4];
+                    }
+                }
+                std::printf("  native w1 row0 decode: ");
+                tdiag_report("w1row0", out.data(), K);
+                std::printf("  w1row0[0..7]:");
+                for (int i = 0; i < 8; ++i) std::printf(" %.6g", out[i]);
+                std::printf("\n  w1row0[256..263]:");
+                for (int i = 256; i < 264; ++i) std::printf(" %.6g", out[i]);
+                std::printf("\n");
+            }
+        } else std::printf("  slab read FAILED\n");
+    }
+    return 0;
+}
+
 int cmd_s5check(const std::string& model) {
     ncx::Pack pk;
     std::string err;
@@ -7174,12 +7377,15 @@ int main(int argc, char** argv) {
     if (cmd == "vmmtest") return ncx_vmmtest();  // elastic KV buffers: independence + kernel write / read-back
 #endif
     std::string model, ids_s, prompts, out, taps, teacher_dir, dmtp_path, vision_pack, vision_mode = "auto", image_path, ids_file, gpu_ids_arg;
+    std::string chat_msg, system_msg;
     bool info_kv = false;
     bool vision_gpu = false;
     bool kv_arg_set = false;
     NcKvType kv_arg = NcKvType::BF16;
     int gpus_arg = -1;
     int gen = 0, max_prompts = 1 << 30, ctx = 8192, tmax = -1, first = 0;
+    double temp_arg = 0.0, min_p_arg = 0.005;  // run: sampling (temp<=0 = greedy); the model card recommends temp=1.0 min_p=0.005
+    unsigned seed_arg = 1234;
     int kv_resident_cli = -1, kv_grow_cli = -1;
     bool tmax_arg_set = false;
     double vram_cap = 0, ram_gib_arg = -1, plan_total = 0, vram_cap1 = 0, peer_share0_arg = -1;
@@ -7206,7 +7412,12 @@ int main(int argc, char** argv) {
         else if (a == "--gpus") gpus_arg = std::atoi(nx().c_str());
         else if (a == "--gpu-ids") gpu_ids_arg = nx();
         else if (a == "--ids") ids_s = nx();
+        else if (a == "--chat") chat_msg = nx();
+        else if (a == "--system") system_msg = nx();
         else if (a == "--gen") gen = std::atoi(nx().c_str());
+        else if (a == "--temp") temp_arg = std::atof(nx().c_str());
+        else if (a == "--min-p") min_p_arg = std::atof(nx().c_str());
+        else if (a == "--seed") seed_arg = (unsigned)std::atoi(nx().c_str());
         else if (a == "--prompts") prompts = nx();
         else if (a == "--out") out = nx();
         else if (a == "--teacher-dir") teacher_dir = nx();
@@ -7280,6 +7491,7 @@ int main(int argc, char** argv) {
     }
     if (cmd == "s5check") return cmd_s5check(model);
     if (cmd == "info") return cmd_info(model, info_kv);
+    if (cmd == "tdiag") return cmd_tdiag(model, parse_ids(ids_s));
     if (cmd == "plan") {
         Engine pe;
         std::string err;
@@ -8105,23 +8317,65 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "run" || cmd == "dumptaps") {
-        std::vector<int> ids = parse_ids(ids_s);
+        std::vector<int> ids;
+        if (!chat_msg.empty()) {
+            strata::nemochonk::TekkenTokenizer tok;
+            std::string tok_err;
+            const std::string tok_path = model + "/../tokenizer/tekken.json";
+            if (!tok.load(tok_path, tok_err)) {
+                std::fprintf(stderr, "tokenizer: %s\n", tok_err.c_str());
+                return 1;
+            }
+            ids = tok.encode_chat_v15(chat_msg, system_msg, "low");
+        } else {
+            ids = parse_ids(ids_s);
+        }
+        if (ids.empty()) {
+            std::fprintf(stderr, "run needs --chat or --ids\n");
+            return 1;
+        }
+        std::printf("prompt ids:");
+        for (int id : ids) std::printf(" %d", id);
+        std::printf("\n");
         double t0 = now_s();
         std::vector<float> row(VOCAB);
         int last = 0;
+        // Sampling (the model card recommends temp=1.0, min_p=0.005; greedy argmax is degenerate for this MoE).
+        NcSamplingParams sp;
+        sp.temp = (float)temp_arg;
+        sp.min_p = (float)min_p_arg;
+        std::mt19937_64 rng(seed_arg);
+        auto pick_next = [&]() {
+            if (sp.temp > 0.0f) {
+                CK(cudaMemcpy(row.data(), e.d_logits, VOCAB * 4, cudaMemcpyDeviceToHost));
+                return nc_sample_logits(row.data(), VOCAB, sp, rng);
+            }
+            return e.argmax_row0();
+        };
         e.prefill_prompt(ids.data(), (int)ids.size(), tmax, true);
         CK(cudaMemcpy(row.data(), e.d_logits, VOCAB * 4, cudaMemcpyDeviceToHost));
-        last = (int)(std::max_element(row.begin(), row.end()) - row.begin());
+        last = (sp.temp > 0.0f) ? nc_sample_logits(row.data(), VOCAB, sp, rng)
+                                : (int)(std::max_element(row.begin(), row.end()) - row.begin());
     double t1 = now_s();
         std::printf("prefill %zu tokens: %.3fs (%.1f tok/s)\n", ids.size(), t1 - t0, ids.size() / (t1 - t0));
-        std::printf("gen:");
+        if (std::getenv("NCX_RUN_TOP_LOGITS")) {
+            std::vector<std::pair<float, int>> top;
+            top.reserve(VOCAB);
+            for (int i = 0; i < VOCAB; ++i) top.emplace_back(row[i], i);
+            std::partial_sort(top.begin(), top.begin() + 8, top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::printf("top logits:");
+            for (int i = 0; i < 8; ++i) std::printf(" %d=%.6g", top[i].second, top[i].first);
+            std::printf("\n");
+        }
+        std::printf("gen: %d", last);
+        std::fflush(stdout);
         double tg = now_s();
         for (int g = 0; g < gen; ++g) {
-            std::printf(" %d", last);
-            std::fflush(stdout);
             e.forward(&last, 1);
             e.logits(0, 1);
-            last = e.argmax_row0();
+            last = pick_next();
+            std::printf(" %d", last);
+            std::fflush(stdout);
         }
         if (gen) std::printf("\ndecode %d tokens: %.3fs (%.2f tok/s)\n", gen, now_s() - tg, gen / (now_s() - tg));
         else std::printf(" %d\n", last);
