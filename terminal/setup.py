@@ -18426,6 +18426,7 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
         "iq2_s": "GSQ-RCO-IQ2_S",
         "iq2_xs": "GSQ-RCO-IQ2_XS",
         "iq2_xxs": "GSQ-RCO-IQ2_XXS",
+        "mxfp4": "GSQ-RCO-MXFP4_MOE",
     }
     req_build = nemochonk_family.resolve_build(a.model) if a.model else None
     if a.model and req_build not in nemochonk_family.ALL_BUILDS:
@@ -18440,7 +18441,7 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
             cand = nemochonk_family.local_model_in(p, build=req_build or a.model)
             local = cand
         if local is not None and local.suffix.lower() == ".gguf" and not nemochonk_family.is_gsqrco_path(local):
-            fail(nemochonk_family.gguf_unsupported_words(local), "install GSQ-RCO-IQ3_S..IQ2_XXS (.gguf) or Compact / Ultra (.strata) instead")
+            fail(nemochonk_family.gguf_unsupported_words(local), "install GSQ-RCO-IQ3_S..IQ2_XXS or GSQ-RCO-MXFP4_MOE (.gguf), or Compact / Ultra (.strata) instead")
         if local is not None and local.suffix.lower() == ".strata":
             own_strata_check(local)
     resolved_req = req_build
@@ -18486,6 +18487,23 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
     store = nemochonk_store(a) if own_pack else folder         # one of our packs/GSQ-RCO GGUFs from the person's folder (--gguf-dir / --model-path): what is not beside it (tokenizer, Vision, DMTP5) goes to Strata's own folder
     side = lambda n: folder if (own_pack and (folder / n).is_file()) else store     # where a shard is (or goes): beside the person's pack, else Strata's folder
 
+    # the fork's MXFP4_MOE build: a person's own folder may hold the shards under the upstream Xylolabs
+    # spelling ("…Preview-MXFP4_MOE-…", the download source's names): find either spelling for each shard
+    # and symlink it under the installed name so the rest of the install sees one layout
+    if pack and model == nemochonk_family.GSQRCO_MXFP4_BUILD:
+        for inst_name, remote_name in nemochonk_family.GSQRCO_MXFP4_REMOTE.items():
+            link = folder / inst_name
+            if link.is_file():
+                continue
+            for spelled in (inst_name, remote_name):
+                p = folder / spelled
+                if p.is_file() and spelled != inst_name:
+                    try:
+                        link.symlink_to(p.resolve())
+                    except (OSError, NotImplementedError):
+                        pass
+                    break
+
     def _left(names) -> float:
         total = 0.0
         for n in names:
@@ -18495,6 +18513,8 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
                 total += (nemochonk_family.ALL_FILES[n][0] - (part.stat().st_size if part.is_file() else 0)) / 1e9
         return total
     needed = [model_name] if (pack and local is None) else []
+    if model_name == nemochonk_family.GSQRCO_MXFP4_SHARDS[0]:         # the MXFP4_MOE split GGUF: its shard 2 downloads right after shard 1
+        needed.append(nemochonk_family.GSQRCO_MXFP4_SHARDS[1])
     fetch_extras = own_pack or not own
     extras = ([nemochonk_family.VISION_FILE] if vision and fetch_extras else []) + ([nemochonk_family.DMTP5_FILE] if plan["dmtp5_planned"] and fetch_extras else [])
     left, left_extra = _left(needed), _left(extras)
@@ -18531,6 +18551,9 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
 
     step(5, f"downloading {fam['title']} {model}")
     path = local if local is not None else nemochonk_fetch(a, model_name, folder, own)
+    if pack and local is None and model == nemochonk_family.GSQRCO_MXFP4_BUILD:
+        shard2 = nemochonk_fetch(a, nemochonk_family.GSQRCO_MXFP4_SHARDS[1], folder, own)      # the split GGUF's second shard: same sources, same pins
+        ok(f"model shard 2 of 2: {shard2.name}")
     ok(f"model file: {path}")
 
     step(6, "preparing the model for Strata")

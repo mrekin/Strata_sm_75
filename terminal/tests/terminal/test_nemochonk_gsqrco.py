@@ -41,13 +41,14 @@ EXPECTED_META = {
 
 class MetadataAndReleaseGate(unittest.TestCase):
     def test_verified_gguf_header_metadata_and_sizes(self):
-        self.assertEqual(F.GSQRCO_BUILDS, ("GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS"))
+        self.assertEqual(F.GSQRCO_BUILDS, ("GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "GSQ-RCO-MXFP4_MOE"))
         self.assertEqual(F.GSQRCO_SMARTEST_BUILD, "GSQ-RCO-IQ3_S")
         self.assertEqual(F.GSQRCO_SMALLEST_BUILD, "GSQ-RCO-IQ2_XXS")
+        self.assertEqual(F.GSQRCO_MXFP4_BUILD, "GSQ-RCO-MXFP4_MOE")
         self.assertEqual(F.OFFICIAL_BUILDS, ("Ultra", "Compact"))
         self.assertEqual(F.CHIPS_BUILDS, ("CHiPS-Ultra", "CHiPS-Compact"))
         self.assertEqual(F.BUILDS, ("Ultra", "Compact", "CHiPS-Ultra", "CHiPS-Compact"))
-        self.assertEqual(F.ALL_BUILDS, ("GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "Ultra", "Compact", "CHiPS-Ultra", "CHiPS-Compact"))
+        self.assertEqual(F.ALL_BUILDS, ("GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "GSQ-RCO-MXFP4_MOE", "Ultra", "Compact", "CHiPS-Ultra", "CHiPS-Compact"))
         for build, (fname, size_b, gib, trunk, embd, moe) in EXPECTED_META.items():
             self.assertTrue(F.is_gsqrco_build(build))
             self.assertEqual(F.build_file(build), fname)
@@ -73,6 +74,55 @@ class MetadataAndReleaseGate(unittest.TestCase):
         self.assertEqual(F.resolve_build("gsq-iq2_xs"), "GSQ-RCO-IQ2_XS")
         self.assertEqual(F.resolve_build("rco-iq2_xxs"), "GSQ-RCO-IQ2_XXS")
 
+    def test_mxfp4_split_gguf_metadata_both_spellings_and_sources(self):
+        # The fork's extra build: Xylolabs' MXFP4_MOE GGUF, a split one (2 shards), published under
+        # the upstream spelling while our install layout uses the GSQ-RCO one; bytes are identical
+        # (installed files' SHA-256 == the Xylolabs repo's LFS oids, verified 2026-12-29).
+        b = F.GSQRCO_MXFP4_BUILD
+        self.assertTrue(F.is_gsqrco_build(b))
+        self.assertIn(b, F.BUILD_ABOUT)
+        self.assertEqual(len(F.GSQRCO_MXFP4_SHARDS), 2)
+        self.assertEqual(F.build_file(b), F.GSQRCO_MXFP4_SHARDS[0])
+        for inst, remote in F.GSQRCO_MXFP4_REMOTE.items():
+            size, sha = F.GSQRCO_FILES[inst]
+            self.assertEqual(len(sha), 64)
+            self.assertEqual(F.size_of(inst), size)
+            self.assertEqual(F.build_of_file(f"C:/m/{inst}"), b)
+            self.assertEqual(F.build_of_file(f"C:/m/{remote}"), b)          # the upstream spelling maps to the same build
+            self.assertTrue(F.is_gsqrco_path(f"C:/m/{remote}"))
+            self.assertTrue(F.is_ncx_model_path(f"C:/m/{remote}"))
+            self.assertEqual(N.engine_flags(f"C:/m/{remote}"), N.PACK_ENGINE_FLAGS)
+        # files_of lists both shards (+ Vision), in fetch order
+        self.assertEqual(F.files_of(b), [F.GSQRCO_MXFP4_SHARDS[0], F.GSQRCO_MXFP4_SHARDS[1], F.VISION_FILE])
+        # local_model_in: a folder holding both shards of one split GGUF resolves to shard 1
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            s1, s2 = (d / F.GSQRCO_MXFP4_SHARDS[0]), (d / F.GSQRCO_MXFP4_SHARDS[1])
+            s1.write_bytes(b"GGUF1")
+            s2.write_bytes(b"GGUF2")
+            self.assertEqual(F.local_model_in(d), s1)
+            self.assertEqual(F.local_model_in(d, build=b), s1)
+        # the shards' download source is the Xylolabs repo (data/nemochonk-sources.json), the IQ builds' is ISTA-DASLab
+        data = json.loads(F.SOURCES_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["gsqrco_mxfp4_sources"]), 1)
+        self.assertIn("Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF", data["gsqrco_mxfp4_sources"][0]["base"])
+        srcs = F.gsqrco_sources(env={})
+        self.assertEqual(len(srcs), 4)
+        for name in F.GSQRCO_MXFP4_REMOTE.values():
+            urls = F.urls_for(F.GSQRCO_MXFP4_SHARDS[0], srcs[3])
+        self.assertEqual(
+            F.urls_for(F.GSQRCO_MXFP4_SHARDS[0], srcs[3]),
+            [srcs[3]["base"] + "/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf"],
+        )
+        self.assertEqual(
+            F.urls_for(F.GSQRCO_MXFP4_SHARDS[1], srcs[3]),
+            [srcs[3]["base"] + "/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00002-of-00002.gguf"],
+        )
+        # the IQ files resolve at the ISTA sources as before; the Xylolabs source has no explicit
+        # listing for them (urls_for falls back to base/name, and the fetcher never gets there:
+        # the first ISTA source answers, and sources_for_file keeps the IQ files on the ISTA hosts)
+        self.assertTrue(F.urls_for(F.GSQRCO_MODEL_FILES["GSQ-RCO-IQ2_S"], srcs[0])[0].endswith("/" + F.GSQRCO_MODEL_FILES["GSQ-RCO-IQ2_S"]))
+
     def test_released_official_ista_daslab_sources_and_overrides(self):
         self.assertTrue(F.GSQRCO_RELEASED)
         self.assertEqual(F.GSQRCO_SOURCE_BASE, "")
@@ -85,7 +135,7 @@ class MetadataAndReleaseGate(unittest.TestCase):
         self.assertIn("modelscope.cn/models/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/resolve/master", data["gsqrco_sources"][2]["base"])
         self.assertTrue(F.gsqrco_released())
         srcs = F.gsqrco_sources(env={})
-        self.assertEqual(len(srcs), 3)
+        self.assertEqual(len(srcs), 3 + 1)              # the 3 shipped ISTA-DASLab hosts + the fork's MXFP4_MOE source (Xylolabs, for the two split-GGUF shards only)
         self.assertEqual(srcs[0]["site"], "huggingface.co")
         self.assertEqual(srcs[1]["site"], "huggingface.co")
         self.assertEqual(srcs[2]["site"], "modelscope.cn")

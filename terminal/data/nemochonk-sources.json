@@ -15,5 +15,8 @@
   {"kind": "http", "site": "huggingface.co", "base": "https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/resolve/e91443894077fb5c48c426c242fe05e277bf9137"},
   {"kind": "http", "site": "huggingface.co", "base": "https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/resolve/main"},
   {"kind": "http", "site": "modelscope.cn", "base": "https://www.modelscope.cn/models/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF/resolve/master"}
+ ],
+ "gsqrco_mxfp4_sources": [
+  {"kind": "http", "site": "huggingface.co", "base": "https://huggingface.co/Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main", "note": "the fork's extra MXFP4_MOE build (2 shards; this repo publishes them under the folder MXFP4_MOE with the upstream spelling; the file->URL map is filled by gsqrco_sources() from GSQRCO_MXFP4_REMOTE)"}
  ]
 }

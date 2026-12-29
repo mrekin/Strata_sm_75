@@ -121,6 +121,13 @@ GSQRCO_REPO = "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF"
 GSQRCO_REVISION = "e91443894077fb5c48c426c242fe05e277bf9137"
 GSQRCO_SHOW_ENV = "STRATA_NEMOCHONK_GSQRCO_SHOW"
 GSQRCO_SOURCE_ENV = "STRATA_NEMOCHONK_GSQRCO_SOURCE"
+#: The fork's extra MXFP4_MOE build lives in a different repo than the IQ builds (Xylolabs' GGUF
+#: release, not ISTA-DASLab): its source is `gsqrco_mxfp4_sources` in data/nemochonk-sources.json,
+#: listing the two shards under their upstream names (GSQRCO_MXFP4_REMOTE maps them).  No URL here:
+#: modules carry no hardcoded HF hosts (test_no_hardcoded_hf_urls_in_python_modules).
+GSQRCO_MXFP4_SOURCE_BASE = ""
+#: The subfolder of the Xylolabs GGUF repo the MXFP4_MOE shards live in (the JSON source's base + this).
+GSQRCO_MXFP4_SOURCE_SUB = "MXFP4_MOE"
 #: Recommended GGUFs for NemoChonk, ordered smartest (IQ3_S, 99.9%) -> smallest (IQ2_XXS, 26.21 GiB).
 GSQRCO_BUILDS = (
     "GSQ-RCO-IQ3_S",
@@ -128,15 +135,37 @@ GSQRCO_BUILDS = (
     "GSQ-RCO-IQ2_S",
     "GSQ-RCO-IQ2_XS",
     "GSQ-RCO-IQ2_XXS",
+    "GSQ-RCO-MXFP4_MOE",
 )
-GSQRCO_SMARTEST_BUILD = "GSQ-RCO-IQ3_S"
+GSQRCO_SMARTEST_BUILD = "GSQ-RCO-IQ3_S"     # the smartest GSQ build stays IQ3_S; MXFP4_MOE is the fork's extra, not a higher rung
 GSQRCO_SMALLEST_BUILD = "GSQ-RCO-IQ2_XXS"
+#: The fork's extra GSQ-RCO build: Xylolabs' MXFP4_MOE GGUF (a split one, 2 shards).  NOT in the upstream
+#: ISTA-DASLab GSQ-RCO repo — it lives at Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF, folder MXFP4_MOE.
+GSQRCO_MXFP4_BUILD = "GSQ-RCO-MXFP4_MOE"
 GSQRCO_MODEL_FILES = {
     "GSQ-RCO-IQ3_S": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf",
     "GSQ-RCO-IQ3_XXS": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf",
     "GSQ-RCO-IQ2_S": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf",
     "GSQ-RCO-IQ2_XS": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS.gguf",
     "GSQ-RCO-IQ2_XXS": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XXS.gguf",
+    # MXFP4_MOE: a split GGUF (2 shards).  Shard 1 is tracked here as the build's model file;
+    # shard 2 comes from GSQRCO_MXFP4_SHARDS alongside it (model_files()/installer logic).
+    "GSQ-RCO-MXFP4_MOE": "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE-00001-of-00002.gguf",
+}
+#: The two shards of the fork's MXFP4_MOE build, in the locally installed spelling, in fetch order.
+#: The same bytes exist under the upstream Xylolabs name ("…Preview-MXFP4_MOE-…" — see GSQRCO_MXFP4_REMOTE;
+#: our installed copies' SHA-256 matches the HF LFS oids of the Xylolabs repo, 2026-12-29), so a
+#: folder holding either spelling adopts as the same build.
+GSQRCO_MXFP4_SHARDS = (
+    "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE-00001-of-00002.gguf",
+    "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE-00002-of-00002.gguf",
+)
+#: {installed shard name -> the upstream Xylolabs shard name}: the download source (Xylolabs GGUF
+#: repo, folder MXFP4_MOE) publishes the files under the upstream spelling; GSQRCO_MXFP4_SOURCE
+#: maps them, and a download stores the file under the installed name.
+GSQRCO_MXFP4_REMOTE = {
+    GSQRCO_MXFP4_SHARDS[0]: "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf",
+    GSQRCO_MXFP4_SHARDS[1]: "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00002-of-00002.gguf",
 }
 #: Exact verified byte sizes & SHA-256 hashes from ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF @ e91443894077.
 GSQRCO_FILES = {
@@ -145,6 +174,12 @@ GSQRCO_FILES = {
     "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf": (34_051_706_464, "b069ce9b8cccaf8d7fd03c632e9558d175b5d6b530da5990813cab950755816d"),
     "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS.gguf": (31_086_095_968, "4ad38de37c7f537aa6ee4d23699a890f2b1fd05d9c91f53325353e8ebc15997a"),
     "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XXS.gguf": (28_141_301_344, "b989bc6f1353aae89e4678e8c46031fb3d699c4a245674e8d875a4c1f46b7906"),
+    # MXFP4_MOE shards (the fork's extra build): pinned size and SHA-256, verified 2026-12-29 —
+    # our installed copies' hashes equal the LFS oids of Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF
+    # (folder MXFP4_MOE).  The same bytes under the upstream spelling ("…Preview-MXFP4_MOE-…") verify
+    # through verify_holding() / build_of_file(); it is not listed here to keep ALL_FILES one-name-per-shard.
+    "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE-00001-of-00002.gguf": (44_019_188_032, "500d8b1cbd8f46e50ee6236403f19b46c42280bcf63339016c209c74ee380cde"),
+    "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE-00002-of-00002.gguf": (9_363_651_552, "8fce14c185966d0cd1ccf64172f0b6b79b64f4c459e9757af6b60764ddf481f2"),
 }
 #: Backward-compatible aliases (old staging names & gsq/rco shorthands -> canonical official ISTA-DASLab build ID; bare IQ* stays in COMMUNITY_SIZES).
 GSQRCO_ALIASES = {
@@ -172,6 +207,11 @@ GSQRCO_ALIASES = {
     "gsq-rco-2.25": "GSQ-RCO-IQ2_XXS",
     "gsq-iq2_xxs": "GSQ-RCO-IQ2_XXS",
     "rco-iq2_xxs": "GSQ-RCO-IQ2_XXS",
+    # the fork's extra build (Xylolabs' MXFP4_MOE GGUF)
+    "gsq-mxfp4": "GSQ-RCO-MXFP4_MOE",
+    "gsq-rco-mxfp4": "GSQ-RCO-MXFP4_MOE",
+    "gsq-iq_mxfp4": "GSQ-RCO-MXFP4_MOE",
+    "rco-mxfp4": "GSQ-RCO-MXFP4_MOE",
 }
 #: Verified GGUF header memory breakdown (GiB): compact trunk in VRAM, BF16 token_embd in host RAM, routed MoE experts.
 GSQRCO_LAYOUT = {
@@ -180,6 +220,8 @@ GSQRCO_LAYOUT = {
     "GSQ-RCO-IQ2_S": {"trunk_gib": 2.36, "embd_ram_gib": 1.50, "experts_gib": 27.86},
     "GSQ-RCO-IQ2_XS": {"trunk_gib": 2.20, "embd_ram_gib": 1.50, "experts_gib": 25.25},
     "GSQ-RCO-IQ2_XXS": {"trunk_gib": 2.18, "embd_ram_gib": 1.50, "experts_gib": 22.54},
+    # MXFP4_MOE: measured on CMP 50HX 2026-12-29 (hybrid engine log: 44.62 GiB packed experts).
+    "GSQ-RCO-MXFP4_MOE": {"trunk_gib": 2.60, "embd_ram_gib": 1.50, "experts_gib": 44.62},
 }
 GSQRCO_BUILD_ABOUT = {
     "GSQ-RCO-IQ3_S": "Recommended GGUF (Smartest, 37.22 GiB): 99.9% base quality; compact 2.56 GiB trunk + 1.50 GiB RAM embeddings + 33.16 GiB MoE; shares official DMTP5 & Vision",
@@ -187,6 +229,7 @@ GSQRCO_BUILD_ABOUT = {
     "GSQ-RCO-IQ2_S": "Recommended GGUF (Balanced, 31.71 GiB): 98.7% base quality; compact 2.36 GiB trunk + 1.50 GiB RAM embeddings + 27.86 GiB MoE; ~95% in VRAM on 32 GB cards",
     "GSQ-RCO-IQ2_XS": "Recommended GGUF (Compact, 28.95 GiB): 95.0% base quality; compact 2.20 GiB trunk + 1.50 GiB RAM embeddings + 25.25 GiB MoE; fits 100% in VRAM on 32 GB cards",
     "GSQ-RCO-IQ2_XXS": "Recommended GGUF (Smallest, 26.21 GiB): 95.8% base quality; compact 2.18 GiB trunk + 1.50 GiB RAM embeddings + 22.54 GiB MoE; fits 32 GB VRAM easily & high 24 GB residency",
+    "GSQ-RCO-MXFP4_MOE": "MXFP4 experts GGUF (Largest, 49.72 GiB, 2 shards): MXFP4 block-scaled routed experts + compact ~2.6 GiB trunk + 1.50 GiB RAM embeddings; the engine converts experts to its native layout at load; needs RAM overflow on 20 GB cards; shares official DMTP5 & Vision",
 }
 GSQRCO_BUILD_CREDIT = {
     b: "ISTA-DASLab GSQ-RCO"
@@ -685,11 +728,13 @@ def is_gsqrco_build(build: str | None) -> bool:
 
 
 def is_gsqrco_path(path) -> bool:
-    """True when `path` names one of the GSQ-RCO GGUF builds that run on the unified `ncx` runtime."""
+    """True when `path` names one of the GSQ-RCO GGUF builds that run on the unified `ncx` runtime (the fork's MXFP4_MOE split GGUF included, in either spelling)."""
     name = _base(path)
     if not name.endswith(".gguf") or name.startswith(("mtp-", "mmproj-")):
         return False
     if name in {f.lower() for f in GSQRCO_MODEL_FILES.values()}:
+        return True
+    if name in {r.lower() for r in GSQRCO_MXFP4_REMOTE.values()}:      # an MXFP4_MOE shard (either spelling): recognized by exact name only — a community file like "NemoChonk-MXFP4_MOE.gguf" stays a legacy GGUF
         return True
     return name.startswith("nemochonk") and "gsq-rco" in name
 
@@ -709,7 +754,10 @@ def build_file(build: str = DEFAULT_BUILD) -> str:
 def files_of(build: str | None = None, vision: bool = True, dmtp5: bool = DEFAULT_DMTP5) -> list[str]:
     """The model + companion files one choice needs, in download order: the model (.strata or GSQ-RCO .gguf), the Vision shard and the DMTP5 shard when wanted (`dmtp5`: the start's drafting, default_dmtp5(backend, card) when nothing is said)."""
     b = build or DEFAULT_BUILD
-    return [build_file(b)] + ([VISION_FILE] if vision else []) + ([DMTP5_FILE] if dmtp5 else [])
+    files = [build_file(b)]
+    if b == GSQRCO_MXFP4_BUILD:
+        files.append(GSQRCO_MXFP4_SHARDS[1])           # the split GGUF: both shards are one download unit
+    return files + ([VISION_FILE] if vision else []) + ([DMTP5_FILE] if dmtp5 else [])
 
 
 def size_of(name: str) -> int | None:
@@ -758,11 +806,14 @@ def build_of_model_name(model_name: str | None) -> str | None:
 
 
 def build_of_file(path) -> str | None:
-    """"…/NemoChonk-Nano-95B-A7B-Compact.strata" -> "Compact"; "…/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf" -> "GSQ-RCO-IQ3_S"."""
+    """"…/NemoChonk-Nano-95B-A7B-Compact.strata" -> "Compact"; "…/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf" -> "GSQ-RCO-IQ3_S"; an MXFP4_MOE shard (either spelling) -> "GSQ-RCO-MXFP4_MOE"."""
     name = _base(path)
     for b, f in ALL_MODEL_FILES.items():
         if name == f.lower():
             return b
+    for local, remote in GSQRCO_MXFP4_REMOTE.items():                  # either MXFP4_MOE spelling resolves to the build
+        if name in (local.lower(), remote.lower()):
+            return GSQRCO_MXFP4_BUILD
     # Backward-compatible staging filename recognition
     for old_suffix, target_b in (("gsq-rco-3.25.gguf", "GSQ-RCO-IQ3_S"), ("gsq-rco-3.0.gguf", "GSQ-RCO-IQ3_XXS"), ("gsq-rco-2.75.gguf", "GSQ-RCO-IQ2_S"), ("gsq-rco-2.5.gguf", "GSQ-RCO-IQ2_XS"), ("gsq-rco-2.25.gguf", "GSQ-RCO-IQ2_XXS")):
         if name.endswith(old_suffix):
@@ -921,7 +972,15 @@ def gsqrco_released(shipped: Path | None = None) -> bool:
 
 def gsqrco_sources(env: dict | None = None, cfg: dict | None = None, shipped: Path | None = None, rehost=None) -> list[dict]:
     """Download sources for GSQ-RCO GGUF builds: config's `nemochonk_gsqrco_source`, env STRATA_NEMOCHONK_GSQRCO_SOURCE,
-    then GSQRCO_SOURCE_BASE / data/nemochonk-sources.json `gsqrco_sources` when `gsqrco_released` is true."""
+    then GSQRCO_SOURCE_BASE / data/nemochonk-sources.json `gsqrco_sources` when `gsqrco_released` is true.
+    The fork's MXFP4_MOE shards live in a different repo (Xylolabs' GGUF release, not ISTA-DASLab): a shard
+    name resolves to the `gsqrco_mxfp4_sources` entry alone, an IQ build's file to the three shipped hosts —
+    no source is probed for a file it does not hold."""
+    """Download sources for GSQ-RCO GGUF builds: config's `nemochonk_gsqrco_source`, env STRATA_NEMOCHONK_GSQRCO_SOURCE,
+    then GSQRCO_SOURCE_BASE / data/nemochonk-sources.json `gsqrco_sources` when `gsqrco_released` is true.
+    The fork's MXFP4_MOE shards live at a different repo (Xylolabs' GGUF release, not ISTA-DASLab): their
+    source is appended last, listing the files under their upstream names (GSQRCO_MXFP4_REMOTE) so only
+    those two fetch there — the IQ builds keep the three shipped ISTA-DASLab sources."""
     env = os.environ if env is None else env
     out: list[dict] = []
     out += _normalise((cfg or {}).get("nemochonk_gsqrco_source"))
@@ -937,7 +996,28 @@ def gsqrco_sources(env: dict | None = None, cfg: dict | None = None, shipped: Pa
                 shipped_srcs += _normalise(data.get("gsqrco_sources"))
         except (OSError, ValueError):
             pass
+    if gsqrco_released(shipped):
+        shipped_srcs: list[dict] = []
+        if shipped is None and GSQRCO_SOURCE_BASE:
+            shipped_srcs += _normalise(GSQRCO_SOURCE_BASE)
+        try:
+            data = json.loads((shipped or SOURCES_FILE).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("gsqrco_released") is True:
+                shipped_srcs += _normalise(data.get("gsqrco_sources"))
+        except (OSError, ValueError):
+            pass
         out += [_rehosted(src, rehost) for src in shipped_srcs] if rehost else shipped_srcs
+        if not rehost:                                 # the fork's MXFP4_MOE: its own source (gsqrco_mxfp4_sources in the same file), appended last
+            try:
+                data = json.loads((shipped or SOURCES_FILE).read_text(encoding="utf-8"))
+                for src in _normalise(data.get("gsqrco_mxfp4_sources")):
+                    mxfp4 = dict(src)
+                    if not mxfp4.get("files"):         # keys = the names the fetcher asks for (the installed spelling); values = the URLs the repo publishes (folder MXFP4_MOE, upstream spelling)
+                        mxfp4["files"] = {local: f"{mxfp4.get('base', '').rstrip('/')}/{GSQRCO_MXFP4_SOURCE_SUB}/{remote}"
+                                          for local, remote in GSQRCO_MXFP4_REMOTE.items()}
+                    out.append(mxfp4)
+            except (OSError, ValueError):
+                pass
     return out
 
 
@@ -1124,9 +1204,16 @@ def local_model_in(folder, build: str | None = None) -> Path | None:
             matched = [q for q in ncx_models if build_of_file(q) == build]
             if len(matched) == 1:
                 return matched[0]
+            if len(matched) > 1:                           # a split GGUF (the fork's MXFP4_MOE): its shards all map to one build — the first shard is the model
+                firsts = [q for q in matched if "-00001-of-" in q.name.lower()]
+                if len(firsts) == 1:
+                    return firsts[0]
         if len(ncx_models) == 1:
             return ncx_models[0]
         if len(ncx_models) > 1:
+            firsts = [q for q in ncx_models if "-00001-of-" in q.name.lower()]
+            if len(firsts) == 1 and all(build_of_file(q) == build_of_file(firsts[0]) for q in ncx_models):
+                return firsts[0]                           # the shards of one split GGUF (the fork's MXFP4_MOE): the first shard is the model
             return None
         ggufs = [q for q in sorted(d.glob("*.gguf")) if is_nemochonk_path(q)]
         if ggufs:
