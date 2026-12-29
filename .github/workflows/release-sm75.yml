@@ -35,30 +35,26 @@ jobs:
   release:
     name: Build, sign, publish
     runs-on: ubuntu-24.04
+    # The CUDA toolkit lives in this container (the runner image has no nvcc), the same image the
+    # upstream backends.yml cuda13 lane builds in. Its glibc matches nvcc's headers, so the host's
+    # glibc-vs-CUDA header patch is not needed here.
+    container: nvidia/cuda:13.0.2-devel-ubuntu24.04
     timeout-minutes: 240
     env:
       FEED_KEY: ${{ secrets.FEED_KEY }}
     steps:
+      - name: Base tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl jq python3 gcc-13 g++-13 cmake ninja-build ccache
+          nvcc --version | tail -2
+          cmake --version | head -1
+          python3 --version
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup || true
-          sudo docker image prune -af || true
-          df -h /
-
-      - name: Base tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build ccache curl jq
-
-      - name: Python for packaging
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
 
       - name: Check the signing key is present
         run: |
