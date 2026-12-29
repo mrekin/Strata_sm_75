@@ -25,6 +25,54 @@
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
 
+---
+
+## About this fork (sm_75 / NemoChonk)
+
+This is a fork of [Niko1221/Strata](https://github.com/Niko1221/Strata) (v0.2.45) with a patched **`strata-nemochonk`** engine tuned for **NVIDIA CMP 50HX (sm_75, Turing, PCIe 2.0)** mining-style cards. Everything else (main `strata` engine, Terminal, app) is upstream 0.2.45 plus two sm_75 multi-arch build fixes.
+
+### What changed in the NemoChonk engine (commit `db7866a`)
+
+All opt-in or auto-gated — upstream behavior on other GPUs is unchanged:
+
+- **sm_75 prefill MMA**: INT8 `iq_mma8_s8` (m8n8k16), WMMA indexer scores (`k_dsa_indexer_scores_wmma_v75`), whole-row MQA prefill (`k_mqa_prefill_tc_w4`) for BF16/Q8_0/Q4_0 KV cache
+- **Split-GGUF**: multi-shard model files (per-shard offsets + `split.tensors.count` check)
+- **GGUF MXFP4_BLK routed experts**: loaded via `convert_mxfp4_blk_to_ocp` at seed time, CPU expert fallback disabled
+- Microbatched deterministic top-k (`NCX_TOPK_MB/NT`) and opt-in diagnostics (`NCX_PP_COPY_PROF`, `NCX_PP_LAYER_CB_NO_WAIT`)
+
+### Benchmark: tested models and results
+
+Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3, 64 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12, greedy answers bitwise-identical across engines (same model file + same args, only engine binary differs).
+
+**Model 1: `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`** (ISTA-DASLab GSQ-RCO GGUF, `--kv int8`):
+
+| Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
+| --- | --- | --- | --- |
+| upstream 0.1.97 (vanilla) | 57.1 | 537.7 | 536.9 |
+| 0.1.96 + tc75 patches (previous) | 58.1 | 824.8 | 1074.9 |
+| **this fork (0.1.97-hybrid)** | 43.5 | **870.7** | **1145.6** |
+
+**Model 2: `NemoChonk-Nano-95B-A7B MXFP4_MOE`** (community GGUF, 2 shards, MXFP4_BLK experts, `--kv int8`):
+
+| Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
+| --- | --- | --- | --- |
+| v2 candidate (0.1.96-base) | 29.8 | 687.0 | 1011.1 |
+| **this fork (0.1.97-hybrid)** | 29.1 | 683.9 | 1006.7 |
+
+Key takeaways: the sm_75 kernels roughly **double long-prompt prefill** vs vanilla 0.1.97 (536.9 → 1145.6 tok/s) and beat the previous 0.1.96-based build (+7 %); decode parity with the v2 build on MXFP4; IQ3_S decode regressed vs the 0.1.96 build (43.5 vs 58.1 tok/s, under investigation — prefill is the target of this fork).
+
+Full protocol and logs: `docs/NEMOCHONK_HYBRID_VALIDATION_20261229.md` in the working repo (not committed here); engine builds and validation were done on a private bench.
+
+### Building this engine
+
+```sh
+cmake -S engine/src/nemochonk -B build-nc -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_CUDA_ARCHITECTURES=75-real -DNEMOCHONK_VERSION=0.1.97-hybrid
+cmake --build build-nc -j"$(nproc)"   # → build-nc/strata-nemochonk
+```
+
+---
+
 ## Models
 
 <details>
