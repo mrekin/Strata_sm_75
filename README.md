@@ -52,7 +52,7 @@ Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L 
 | 0.1.96 + tc75 patches (previous) | 58.1 | 824.8 | 1074.9 |
 | **this fork (0.1.97-hybrid)** | 43.5 | **870.7** | **1145.6** |
 
-**Model 2: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-MXFP4_MOE` (2 GGUF shards)](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (same GSQ-RCO repo, MXFP4 block-scaled experts, `--kv int8`):
+**Model 2: [`NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE` (2 GGUF shards, 53.4 GB)](https://huggingface.co/Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF)** (Xylolabs GGUF, MXFP4 block-scaled experts, `--kv int8`):
 
 | Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
 | --- | --- | --- | --- |
