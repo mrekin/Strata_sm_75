@@ -249,16 +249,16 @@ def _feed_source(feed: str | None = None) -> str:
     return os.environ.get(update_cmd.ENV_FEED) or update_cmd.default_feed()
 
 
-def _accepted_sequence(components: str | Path | None = None) -> tuple[int | None, Path | None]:
-    """(the last feed sequence this computer accepted, the file that remembers it): what `strata update` refuses to go below
-    (updater.open_feed, ``<components>/.updates/state.json``). (None, None) when nothing was accepted yet or the file cannot be read."""
+def _accepted_sequences(components: str | Path | None = None) -> tuple[dict[str, int] | None, Path | None]:
+    """(the last feed sequence this computer accepted per signing key, the file that remembers it): what `strata update` refuses
+    to go below (updater.open_feed, ``<components>/.updates/state.json``). (None, None) when nothing was accepted yet or the file cannot be read."""
     try:
         from strata_cli import update_cmd
         from strata_control import engine_component as ec, updater
         root = Path(components) if components else update_cmd.default_components_dir(ec)
         state = updater.State(root)
-        value = (state.data.get("feed") or {}).get("sequence")
-        return (int(value), state.path) if isinstance(value, int) and not isinstance(value, bool) else (None, None)
+        sequences = updater.accepted_feed_sequences(state.data.get("feed"))
+        return (sequences, state.path) if sequences else (None, None)
     except Exception:                                     # noqa: BLE001 - a state file that cannot be read accepts nothing, as for the update
         return None, None
 
@@ -276,9 +276,9 @@ def tuned_from_feed(*, feed: str | None = None, backend: str | None = None, size
     want_sha = pin.sha256 if sha256 is None else sha256
     want_name = name or pin.name
     source = _feed_source(feed)
-    last, state_file = _accepted_sequence(components)
+    last, state_file = _accepted_sequences(components)
     try:
-        loaded = feedmod.fetch(source, signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequence=last)
+        loaded = feedmod.fetch(source, signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequences=last)
     except feedmod.FeedDowngrade as exc:
         words = updater.downgrade_words(exc.sequence, exc.accepted, state_file) if state_file is not None else str(exc)
         raise DraftingError(f"The update feed could not be trusted: {words}") from None
@@ -300,9 +300,9 @@ def tuned_offered(*, feed: str | None = None, backend: str | None = None, varian
     that does not verify): the launch says what happened itself. Reads the feed once; nothing is written. Used by the plan, so it lists the size the launch really downloads (0217 item 3)."""
     from strata_control import signing
     pin = drafting.tuned_pack(variant)
-    last, _state = _accepted_sequence(components)
+    last, _state = _accepted_sequences(components)
     try:
-        loaded = feedmod.fetch(_feed_source(feed), signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequence=last)
+        loaded = feedmod.fetch(_feed_source(feed), signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequences=last)
     except Exception:                                     # noqa: BLE001 - not known is not "no": the plan keeps the tuned size until the feed answers
         return None
     return any(e.name == pin.name and (backend or drafting.TUNED_BACKEND) in e.backends and e.size == pin.size and e.sha256 == pin.sha256 for e in loaded.drafters)

@@ -548,6 +548,25 @@ def downgrade_words(sequence, accepted, state_file: Path) -> str:
             f"if you really want this older one, delete {state_file} and run this again.")
 
 
+def accepted_feed_sequences(feed_info: object) -> dict[str, int]:
+    """The highest feed sequence accepted on this computer for each signing key id. Sequences are monotonic per key: this fork's
+    feed and the upstream feed are signed by different keys and number their own releases, so one key's counter never refuses
+    another key's feed (and installing the fork never blocks a later upstream update: ``feed.sequence`` stays the fork's low
+    number). A state written before per-key counters existed contributes its single ``sequence`` under its ``key_id``."""
+    out: dict[str, int] = {}
+    if not isinstance(feed_info, dict):
+        return out
+    stored = feed_info.get("sequences")
+    if isinstance(stored, dict):
+        for key_id, value in stored.items():
+            if isinstance(key_id, str) and isinstance(value, int) and not isinstance(value, bool):
+                out[key_id] = value
+    key_id, value = feed_info.get("key_id"), feed_info.get("sequence")
+    if isinstance(key_id, str) and isinstance(value, int) and not isinstance(value, bool):
+        out[key_id] = max(out.get(key_id, value), value)
+    return out
+
+
 def _feed_mirrors_for(ctx: Context) -> tuple[str, ...]:
     """Resolve fallback mirror feed URLs for `ctx.source` from `STRATA_UPDATE_MIRROR` / `download-source.json`
     (never injects external mirrors for local folders or loopback test servers unless explicitly requested)."""
@@ -568,11 +587,14 @@ def _feed_mirrors_for(ctx: Context) -> tuple[str, ...]:
 
 def open_feed(ctx: Context, state: State) -> feedmod.Feed:
     require_acquisition("the update feed")
-    last = (state.data.get("feed") or {}).get("sequence")
+    previous = state.data.get("feed") or {}
+    last_map = accepted_feed_sequences(previous)
+    last = None if last_map else previous.get("sequence")     # legacy state with no signing key id: keep the single-number guard
     ctx.say("feed", "Reading the signed update feed")
     mirrors = _feed_mirrors_for(ctx)
     try:
-        loaded = feedmod.fetch(ctx.source, ctx.trusted, timeout=ctx.feed_timeout, last_sequence=last, channel=ctx.channel, now=ctx.now,
+        loaded = feedmod.fetch(ctx.source, ctx.trusted, timeout=ctx.feed_timeout, last_sequence=last,
+                               last_sequences=last_map if last_map else None, channel=ctx.channel, now=ctx.now,
                                automatic=ctx.automatic, mirrors=mirrors, say=lambda line: ctx.say("feed", line))
     except feedmod.FeedDowngrade as exc:
         raise feedmod.FeedDowngrade(downgrade_words(exc.sequence, exc.accepted, state.path)) from None
@@ -584,8 +606,10 @@ def open_feed(ctx: Context, state: State) -> feedmod.Feed:
     except Exception:                                 # noqa: BLE001 - never part of an update
         pass
     info = state.section("feed")
+    sequences = accepted_feed_sequences(info)
+    sequences[loaded.key_id] = max(sequences.get(loaded.key_id, loaded.sequence), loaded.sequence)
     info.update({"sequence": loaded.sequence, "key_id": loaded.key_id, "source": ctx.source, "channel": loaded.channel,
-                 "checked_at": (ctx.now or dt.datetime.now(dt.timezone.utc)).isoformat()})
+                 "checked_at": (ctx.now or dt.datetime.now(dt.timezone.utc)).isoformat(), "sequences": sequences})
     return loaded
 
 
