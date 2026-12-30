@@ -63,6 +63,18 @@ Key takeaways: the sm_75 kernels roughly **double long-prompt prefill** vs vanil
 
 Full protocol and logs: `docs/NEMOCHONK_HYBRID_VALIDATION_20261229.md` in the working repo (not committed here); engine builds and validation were done on a private bench.
 
+### Installing this fork
+
+One line, like upstream: the Terminal trusts this fork's feed out of the box (the feed key
+ships inside the Terminal), and the engines download from this fork's releases on first launch.
+
+```sh
+curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh && sh install.sh
+```
+
+Then `strata launch` as usual; the NemoChonk launcher offers the fork's sm_75 engine and the
+MXFP4_MOE build (Xylolabs split GGUF) alongside the upstream builds.
+
 ### Building this engine
 
 ```sh
