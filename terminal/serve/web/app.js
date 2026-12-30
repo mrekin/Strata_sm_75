@@ -911,6 +911,13 @@ function monitorRates(live, totals, last) {
   return {speed, prefill, speedLabel, prefillLabel};
 }
 
+const ENGINE_TITLES = {nemochonk: "NemoChonk", ling32: "Ling-3.2-Air", hy4flash: "Hy4-Flash", "hy4-flash": "Hy4-Flash",
+  inkling2_loop: "Inkling-2-Mini", "muse-glimmer": "Muse-Glimmer", deepseek41: "DeepSeek-V4.1", qwen4exp_q4_lite: "Qwen4"};
+function engineTitle(eng) {
+  const arch = String(eng && eng.arch || "").toLowerCase();
+  return ENGINE_TITLES[arch] || "Strata";
+}
+
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const lastDecode = last && last.output_tokens > 1 && Number.isFinite(last.decode_tok_s) ? last.decode_tok_s : null;
   // model state
@@ -1049,7 +1056,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   $("mv-model").textContent = eng.model || "–";
   $("mv-model").title = eng.model || "";
   $("ms-model").textContent = [eng.max_context ? `${ctxfmt(eng.max_context)} context` : null,
-                               eng.version ? `engine v${eng.version}` : null].filter(Boolean).join(" · ");
+                               eng.version ? `${engineTitle(eng)} engine ${eng.version}` : null].filter(Boolean).join(" · ");
   $("ms-model").title = "The context window this model runs with, and the engine's version.";
   const avg = [];
   if (totals && totals.requests) {
@@ -1144,7 +1151,7 @@ function renderAbout(eng, hw, st) {
   const kv = {int8: "8-bit", q4_0: "4-bit (Hadamard-rotated)", fp16: "16-bit"}[eng.kv] || eng.kv;
   facts($("facts-engine"), [
     ["Model", eng.model],
-    ["Engine", eng.version ? `v${eng.version}` : "built from source"],
+    ["Engine", eng.version ? `${engineTitle(eng)} ${eng.version}` : `${engineTitle(eng)} (built from source)`],
     ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
     ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
     ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],

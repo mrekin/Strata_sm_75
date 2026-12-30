@@ -806,6 +806,16 @@ READY_CEILING_S = 7200.0
 READY_POLL_S = 5.0
 
 
+def _info_engine_version(value) -> str | None:
+    """The engine's own version from its INFO `engine=` field (0.1.8+), or None when that field is a program id.
+
+    The Strata engine reports the version there ("0.1.98", "0.1.99-metal"); shape engines report the program that
+    speaks the protocol ("ncx-serve-0", "strata-ling32-serve-0", "strata-nemochonk-serve-0") and their version comes
+    from the package's BUILD.json."""
+    text = str(value or "").strip()
+    return text if re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z._-]+)?", text) else None
+
+
 class ReadyDeadline:
     """The READY deadline of an engine start (#7060): `window_s` after the start, moved to `window_s` after the latest sign of life.
     `probe()` returns a tuple of counters that only grow while the engine works (log size, bytes read); any one growing is a sign of life.
@@ -1501,9 +1511,11 @@ class StrataEngine:
                              start_failure_hint(log, log_start) + tail)
         self.known_ctx = self.max_context   # survives a failed restart: requests keep their limit and restart it
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
-        # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
-        if self.info.get("engine"):
-            self.info["version"] = str(self.info["engine"])
+        # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones.
+        # Shape engines print a program id there ("ncx-serve-0", "strata-ling32-serve-0"): that is not a version.
+        reported_version = _info_engine_version(self.info.get("engine"))
+        if reported_version:
+            self.info["version"] = reported_version
         self.terminal_stages = read_engine_stage_log(log, log_start) if log else []
         self.info.pop("commit_warning", None)           # this start only: a restart that no longer warns clears it
         try:                                            # #1607: the engine's Windows commit-limit warning, for the Monitor and the app

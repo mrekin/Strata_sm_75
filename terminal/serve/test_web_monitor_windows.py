@@ -125,6 +125,15 @@ process.stdout.write(JSON.stringify([$('sr-power').textContent, $('sr-temp').tex
         for el in ('id="mv-model"', 'id="ms-model"', 'id="model-facts"', 'id="sr-speed"', 'id="sr-prefill"', 'id="sr-${m.key}"'):
             self.assertIn(el, app)
 
+    def test_the_engine_label_is_a_name_not_a_program_id(self):
+        got = run(self.code + """
+process.stdout.write(JSON.stringify([engineTitle({arch: 'nemochonk'}), engineTitle({arch: 'ling32'}),
+  engineTitle({}), engineTitle(null)]));""")
+        self.assertEqual(got, ["NemoChonk", "Ling-3.2-Air", "Strata", "Strata"])
+        app = (WEB / "app.js").read_text(encoding="utf-8")
+        self.assertIn("${engineTitle(eng)} engine ${eng.version}", app)
+        self.assertNotIn("engine v${eng.version}", app)
+
 
 if __name__ == "__main__":
     unittest.main()

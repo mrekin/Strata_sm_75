@@ -61,6 +61,22 @@ class Info(unittest.TestCase):
         view = nemochonk_kind.stats_view({}, {}, {})
         self.assertIsNone(view["images"])
 
+    def test_the_ncx_program_id_is_not_taken_for_a_version(self):
+        # the Monitor shows BUILD.json's version (0.1.99), never "engine vncx-serve-0"
+        self.assertEqual(server._info_engine_version("ncx-serve-0"), None)
+        self.assertEqual(server._info_engine_version("strata-nemochonk-serve-0"), None)
+        self.assertEqual(server._info_engine_version("strata-ling32-serve-0"), None)
+        self.assertEqual(server._info_engine_version("0.1.99"), "0.1.99")
+        self.assertEqual(server._info_engine_version("0.1.99-metal"), "0.1.99-metal")
+        self.assertEqual(server._info_engine_version(None), None)
+
+    def test_the_monitor_names_the_engine_and_shows_the_build_version(self):
+        app = (Path(__file__).resolve().parent / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function engineTitle(eng)", app)
+        self.assertIn("`${engineTitle(eng)} engine ${eng.version}`", app)
+        self.assertNotIn("`engine v${eng.version}`", app)
+        self.assertIn("nemochonk: \"NemoChonk\"", app)
+
 
 class ContextMemoryError(unittest.TestCase):
     """P08: ERR context_memory returns a clear ValueError without marking the engine dead."""
