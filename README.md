@@ -53,11 +53,12 @@ Validity gate (NemoChonk exposes no logprobs, so logit/KLD/top-1 comparison is n
 | upstream 0.1.97 (vanilla) | 57.1 | 537.7 | 536.9 |
 | 0.1.96 + tc75 patches (previous) | 58.1 | 824.8 | 1074.9 |
 | fork 0.1.97-hybrid (fast-prefill env) | 43.5 | 870.7 | 1145.6 |
-| **fork 0.1.98, release `v0.2.46-sm75-1`** (measured preset env) | **58.7** | 696.8 | 666.7 |
+| fork 0.1.98, slow-preset env (bench 2026-12-30 morning) | 58.7 | 696.8 | 666.7 |
+| **fork 0.1.98, release `v0.2.46-sm75-1`, fast-preset env (recommended)** | **58.7** | **865.0** | **1150.4** |
 
-Significant env for the fast-prefill runs (0.1.97-hybrid IQ3_S and MXFP4): `NCX_MQA_WR=1 NCX_IDX_TILE=32 NCX_TOPK_NT=512 NCX_KV_TYPE=q8_0 NCX_PP_CHUNK=4096 NCX_PP_DEFER=1 NCX_PP_LM=1 NCX_PP_TRUNK=0` (no `NCX_NO_WY`, no `NCX_PP_LM_FRAC`).
+Significant env for the fast-prefill runs (0.1.97-hybrid IQ3_S/MXFP4 and the recommended 0.1.98 preset): `NCX_MQA_WR=1 NCX_IDX_TILE=32 NCX_TOPK_NT=512 NCX_KV_TYPE=q8_0 NCX_PP_CHUNK=4096 NCX_PP_DEFER=1 NCX_PP_LM=1 NCX_PP_TRUNK=0` (no `NCX_NO_WY`, no `NCX_PP_LM_FRAC`).
 
-Significant env for the `v0.2.46-sm75-1` / 0.1.98 IQ3_S bench: `NCX_MQA_WR=0 NCX_NO_WY=1 NCX_PP_LM_FRAC=0.6 NCX_KV_TYPE=q8_0 NCX_PP_CHUNK=4096 NCX_PP_DEFER=1 NCX_PP_LM=1 NCX_PP_TRUNK=0`. That env selects slower prefill paths (`NCX_MQA_WR=0` uses `k_mqa_attn_mqa16`, `NCX_NO_WY=1` disables chunked WY, `NCX_PP_LM_FRAC=0.6` limits the prefill LM path). The saved `GSQ-RCO-IQ3_S 256K` preset has since been updated to the fast-prefill env above (`NCX_MQA_WR=1`, `NCX_IDX_TILE=32`, `NCX_TOPK_NT=512`; `NCX_NO_WY` and `NCX_PP_LM_FRAC` removed); the 0.1.98 bench has not yet been re-run on those settings, so 696.8/666.7 is the slower-path measurement, not the ceiling of the sm_75 kernels.
+The 2026-12-30 morning bench ran with the older preset env `NCX_MQA_WR=0 NCX_NO_WY=1 NCX_PP_LM_FRAC=0.6` (slower prefill paths: `k_mqa_attn_mqa16`, no chunked WY, LM path limited); it is kept for reference. The saved `GSQ-RCO-IQ3_S 256K` preset now carries the fast-prefill env above.
 
 Common launch arguments of the IQ3_S 256K preset: `--ctx 262144 --vision ... --vision-mode cpu --kv-resident 32768 --expert-cache auto --spec-min-p 0.6 --ple-io mmap --mtp-draft-vocab .../draft_vocab_cyrillic.bin --aux-cpus auto --conversation-cache-mib 30480 --conversation-cache-min-free-mib 536 --conversation-cache-min-tokens 16384 --conversation-cache-rewind-keep 8096 --conversation-cache-slots 7 --conversation-spill-mib 0 --conversation-spill-persist off`. The 0.1.97-hybrid runs used `--kv int8 --kv-resident 16384 --spec-min-p 0.54 --conversation-cache-mib 25480 --conversation-cache-min-free-mib 1536 --conversation-cache-min-tokens 6384 --conversation-cache-rewind-keep 4096 --conversation-cache-slots 8 --elastic 1`. `--adapt-decay`/`--adapt-every`/`--adapt-swaps` are present in the preset but are not parsed by ncx.
 
@@ -68,7 +69,7 @@ Common launch arguments of the IQ3_S 256K preset: `--ctx 262144 --vision ... --v
 | v2 candidate (0.1.96-base) | 29.8 | 687.0 | 1011.1 |
 | fork 0.1.97-hybrid (not re-run on 0.1.98) | 29.1 | 683.9 | 1006.7 |
 
-Key takeaways: on 0.1.97-hybrid the sm_75 kernels roughly **double long-prompt prefill** vs vanilla 0.1.97 (536.9 → 1145.6 tok/s) and beat the previous 0.1.96-based build (+7 %). On 0.1.98 (`v0.2.46-sm75-1`) short decode is back to 58.7 tok/s (vanilla 57.1; up from 43.5 on the hybrid build), and prefill measured with the slower preset was 696.8/666.7 tok/s — above vanilla but below the fast-prefill env, which the preset now selects; MXFP4 was not re-benchmarked on 0.1.98.
+Key takeaways: on 0.1.97-hybrid the sm_75 kernels roughly **double long-prompt prefill** vs vanilla 0.1.97 (536.9 → 1145.6 tok/s). On 0.1.98 (`v0.2.46-sm75-1`) the same holds with the fast preset env — 16k prefill 1150.4 tok/s (vanilla 536.9, +114 %) — and the hybrid build's decode regression is fixed: short decode 58.7 tok/s (vanilla 57.1; 43.5 on 0.1.97-hybrid). 4k prefill 865.0 tok/s; the slower-preset morning measurement (696.8/666.7) is kept for reference; MXFP4 was not re-benchmarked on 0.1.98.
 
 Full protocol and logs: `docs/NEMOCHONK_HYBRID_VALIDATION_20261229.md` and `docs/PERFORMANCE_IQ3S_20261230.md` in the working repo (not committed here); engine builds and validation were done on a private bench.
 
