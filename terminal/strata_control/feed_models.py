@@ -166,8 +166,8 @@ def load(source: str | None = None, *, fetch: bool = True, root=None, trusted: d
     cached = _read_cache(root, trusted)
     if fetch and source:
         try:
-            got = feedmod.fetch(source, trusted, timeout=timeout, channel="stable", last_sequence=cached.sequence if cached else None,
-                                say=say)
+            got = feedmod.fetch(source, trusted, timeout=timeout, channel="stable",
+                                last_sequences={cached.key_id: cached.sequence} if cached and cached.key_id else None, say=say)
         except feedmod.FeedError as exc:                 # offline, expired, a downgrade, a bad signature: the last verified list stays
             _log.info("the update feed's model list could not be refreshed: %s", exc)
         except Exception as exc:                         # noqa: BLE001

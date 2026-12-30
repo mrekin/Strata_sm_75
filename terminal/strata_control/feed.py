@@ -13,8 +13,10 @@ file's exact bytes, so there is no canonicalisation to get wrong). It lists, for
 
 The feed's signature plus those hashes is the whole chain of trust: a package whose archive hash or manifest hash is not the
 one in the signed feed is never installed. Three refusals are tested: a bad signature, a bad hash and a downgrade. The
-downgrade guard has two parts: a feed whose ``sequence`` is lower than the last one this PC accepted is refused (a replayed
-old feed), and a package older than the installed one is never installed by an update.
+downgrade guard has two parts: a feed whose ``sequence`` is lower than the last one this PC accepted from the same signing
+key is refused (a replayed old feed), and a package older than the installed one is never installed by an update. Sequences
+are monotonic per signing key: this fork's feed and the upstream feed are signed by different keys and number their own
+releases, so one key's counter never refuses another key's feed.
 
 Nothing here touches the network itself; `strata_control.transfer` does.
 """
@@ -733,10 +735,12 @@ def _expired_words(expires_at: str, now: dt.datetime, server_now: dt.datetime | 
 
 
 def verify_and_parse(payload: bytes, signature_bytes: bytes, *, source: str, trusted: dict[str, bytes],
-                     last_sequence: int | None = None, channel: str | None = None,
+                     last_sequence: int | None = None, last_sequences: dict[str, int] | None = None, channel: str | None = None,
                      now: dt.datetime | None = None, server_now: dt.datetime | None = None) -> Feed:
     """Check the signature over `payload`, then parse; then the three guards: the channel is the one asked for, the feed has
-    not expired, and its sequence is not lower than the last one accepted (a replayed older feed is a downgrade)."""
+    not expired, and its sequence is not lower than the last one accepted (a replayed older feed is a downgrade).
+    `last_sequences` scopes that last number by signing key id (the accepted sequence of another key is a separate counter and
+    does not refuse this feed); `last_sequence` is the single-number form used when no per-key map is known."""
     if not trusted:
         raise FeedError("this build trusts no update key (update_keys.json is empty and STRATA_UPDATE_TRUSTED_KEYS is not set), "
                         "so no update can be verified; nothing was downloaded")
@@ -754,10 +758,11 @@ def verify_and_parse(payload: bytes, signature_bytes: bytes, *, source: str, tru
     now = now or dt.datetime.now(dt.timezone.utc)
     if feed.expires_at and _time(feed.expires_at, "expires_at") < now:
         raise FeedError(_expired_words(feed.expires_at, now, server_now))
-    if last_sequence is not None and feed.sequence < last_sequence:
-        down = FeedDowngrade(f"the update feed is older than the one already accepted (sequence {feed.sequence} < {last_sequence}); "
+    accepted = last_sequences.get(key_id) if last_sequences is not None else last_sequence
+    if accepted is not None and feed.sequence < accepted:
+        down = FeedDowngrade(f"the update feed is older than the one already accepted (sequence {feed.sequence} < {accepted}); "
                              "refusing a replayed feed")
-        down.sequence, down.accepted = feed.sequence, last_sequence
+        down.sequence, down.accepted = feed.sequence, accepted
         raise down
     return feed
 
