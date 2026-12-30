@@ -42,7 +42,7 @@ All opt-in or auto-gated — upstream behavior on other GPUs is unchanged:
 
 ### Benchmark: tested models and results
 
-Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3, 64 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12, greedy answers bitwise-identical across engines (same model file + same args, only engine binary differs).
+Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3 (24 threads), 80 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12, greedy answers bitwise-identical across engines (same model file + same args, only engine binary differs).
 
 **Model 1: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (ISTA-DASLab GSQ-RCO GGUF, `--kv int8`):
 
