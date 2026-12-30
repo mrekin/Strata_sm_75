@@ -33,45 +33,40 @@ This is a fork of [Niko1221/Strata](https://github.com/Niko1221/Strata) (v0.2.46
 
 ### What changed in the NemoChonk engine
 
-The sm_75 NemoChonk changes from the 0.1.97-hybrid build are carried forward onto upstream 0.1.98. All opt-in or auto-gated — upstream behavior on other GPUs is unchanged:
+The fork's sm_75 NemoChonk changes (first shipped in release `v0.2.45-sm75`) are carried forward onto upstream 0.1.98. All opt-in or auto-gated — upstream behavior on other GPUs is unchanged:
 
 - **sm_75 prefill MMA**: INT8 `iq_mma8_s8` (m8n8k16), WMMA indexer scores (`k_dsa_indexer_scores_wmma_v75`), whole-row MQA prefill (`k_mqa_prefill_tc_w4`) for BF16/Q8_0/Q4_0 KV cache
 - **Split-GGUF**: multi-shard model files (per-shard offsets + `split.tensors.count` check)
 - **GGUF MXFP4_BLK routed experts**: loaded via `convert_mxfp4_blk_to_ocp` at seed time, CPU expert fallback disabled
 - Microbatched deterministic top-k (`NCX_TOPK_MB/NT`) and opt-in diagnostics (`NCX_PP_COPY_PROF`, `NCX_PP_LAYER_CB_NO_WAIT`)
 
-### Benchmark: tested models and results
+### Releases and benchmarks
 
-Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3 (24 threads), 80 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12.
+| Release | Terminal | NemoChonk engine |
+| --- | --- | --- |
+| `v0.2.46-sm75-1` (latest) | 0.2.46 | **0.1.98** |
+| `v0.2.45-sm75` | 0.2.45 | 0.1.97 |
 
-Validity gate (NemoChonk exposes no logprobs, so logit/KLD/top-1 comparison is not available): fixed prompts at `temperature: 0`, `seed: 1`, compare answer/tool-call/reasoning hashes and usage token counts. On a fresh server, `v0.2.46-sm75-1` (0.1.98) matched the vanilla 0.1.97 reference bitwise on `short-hash` (`70d3a5545f84554f`) and `short-json` (`c65a91b1a6a428c8`), and on the `long-16k` answer (`78f13390bf4362e6`; prompt length differed only by marker text). `temperature: 0` is greedy, not a bitwise reproducibility guarantee: ncx has no `--deterministic`/`STRATA_REPEATABLE` mode, and with experts split between VRAM and CPU an already-warm server can take a different CPU/GPU path (observed as a `short-hash` difference on a back-to-back repeat while token counts stayed equal).
+Benchmarks on the target card, **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16; Xeon E5-2650L v3, 80 GB RAM): Strata bench `standard-v1`, medians of 3, quality 12/12. Validity gate: fixed prompts, `temperature: 0`, `seed: 1`; on a fresh server, release 0.1.98 reproduced the vanilla 0.1.97 short-hash answer bitwise on both models. `temperature: 0` is greedy, not a bitwise guarantee on an already-warm server (with experts split between VRAM and CPU, an expert can change its CPU/GPU path between requests).
 
-**Model 1: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (ISTA-DASLab GSQ-RCO GGUF, `--kv int8` / `NCX_KV_TYPE=q8_0`):
+**Model 1: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (256K context), comparison with the same-generation vanilla engine:
 
 | Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
 | --- | --- | --- | --- |
 | upstream 0.1.97 (vanilla) | 57.1 | 537.7 | 536.9 |
-| 0.1.96 + tc75 patches (previous) | 58.1 | 824.8 | 1074.9 |
-| fork 0.1.97-hybrid (fast-prefill env) | 43.5 | 870.7 | 1145.6 |
-| fork 0.1.98, slow-preset env (bench 2026-12-30 morning) | 58.7 | 696.8 | 666.7 |
-| **fork 0.1.98, release `v0.2.46-sm75-1`, fast-preset env (recommended)** | **58.7** | **865.0** | **1150.4** |
+| fork 0.1.97 (release `v0.2.45-sm75`) | 43.5 | 870.7 | 1145.6 |
+| **fork 0.1.98 (release `v0.2.46-sm75-1`)** | **57.9** | **865.0** | **1150.4** |
 
-Significant env for the fast-prefill runs (0.1.97-hybrid IQ3_S/MXFP4 and the recommended 0.1.98 preset): `NCX_MQA_WR=1 NCX_IDX_TILE=32 NCX_TOPK_NT=512 NCX_KV_TYPE=q8_0 NCX_PP_CHUNK=4096 NCX_PP_DEFER=1 NCX_PP_LM=1 NCX_PP_TRUNK=0` (no `NCX_NO_WY`, no `NCX_PP_LM_FRAC`).
+16k prefill is **+114 % vs vanilla** (536.9 → 1150.4); the 0.1.97 fork's decode regression is fixed (43.5 → 57.9).
 
-The 2026-12-30 morning bench ran with the older preset env `NCX_MQA_WR=0 NCX_NO_WY=1 NCX_PP_LM_FRAC=0.6` (slower prefill paths: `k_mqa_attn_mqa16`, no chunked WY, LM path limited); it is kept for reference. The saved `GSQ-RCO-IQ3_S 256K` preset now carries the fast-prefill env above.
-
-Common launch arguments of the IQ3_S 256K preset: `--ctx 262144 --vision ... --vision-mode cpu --kv-resident 32768 --expert-cache auto --spec-min-p 0.6 --ple-io mmap --mtp-draft-vocab .../draft_vocab_cyrillic.bin --aux-cpus auto --conversation-cache-mib 30480 --conversation-cache-min-free-mib 536 --conversation-cache-min-tokens 16384 --conversation-cache-rewind-keep 8096 --conversation-cache-slots 7 --conversation-spill-mib 0 --conversation-spill-persist off`. The 0.1.97-hybrid runs used `--kv int8 --kv-resident 16384 --spec-min-p 0.54 --conversation-cache-mib 25480 --conversation-cache-min-free-mib 1536 --conversation-cache-min-tokens 6384 --conversation-cache-rewind-keep 4096 --conversation-cache-slots 8 --elastic 1`. `--adapt-decay`/`--adapt-every`/`--adapt-swaps` are present in the preset but are not parsed by ncx.
-
-**Model 2: [`NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE` (2 GGUF shards, 53.4 GB)](https://huggingface.co/Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF)** (Xylolabs GGUF, MXFP4 block-scaled experts, `--kv int8`, same fast-prefill env):
+**Model 2: [`NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE` (2 GGUF shards, 53.4 GB)](https://huggingface.co/Xylolabs/NemoChonk-Nano-95B-A7B-Preview-GGUF)** (256K context; split-GGUF and MXFP4_BLK experts are fork features, so there is no vanilla row):
 
 | Engine | short decode tok/s | 4k prefill tok/s | 16k prefill tok/s |
 | --- | --- | --- | --- |
-| v2 candidate (0.1.96-base) | 29.8 | 687.0 | 1011.1 |
-| fork 0.1.97-hybrid (not re-run on 0.1.98) | 29.1 | 683.9 | 1006.7 |
+| fork 0.1.97 (release `v0.2.45-sm75`) | 29.1 | 683.9 | 1006.7 |
+| **fork 0.1.98 (release `v0.2.46-sm75-1`)** | **29.5** | **681.5** | **1006.2** |
 
-Key takeaways: on 0.1.97-hybrid the sm_75 kernels roughly **double long-prompt prefill** vs vanilla 0.1.97 (536.9 → 1145.6 tok/s). On 0.1.98 (`v0.2.46-sm75-1`) the same holds with the fast preset env — 16k prefill 1150.4 tok/s (vanilla 536.9, +114 %) — and the hybrid build's decode regression is fixed: short decode 58.7 tok/s (vanilla 57.1; 43.5 on 0.1.97-hybrid). 4k prefill 865.0 tok/s; the slower-preset morning measurement (696.8/666.7) is kept for reference; MXFP4 was not re-benchmarked on 0.1.98.
-
-Full protocol and logs: `docs/NEMOCHONK_HYBRID_VALIDATION_20261229.md` and `docs/PERFORMANCE_IQ3S_20261230.md` in the working repo (not committed here); engine builds and validation were done on a private bench.
+Parity with the previous fork release within run-to-run noise.
 
 ### Installing this fork
 
