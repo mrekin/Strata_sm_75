@@ -122,7 +122,9 @@ jobs:
               for pkg in sorted(src.iterdir()):
                   if not pkg.is_dir():
                       continue
-                  copy = REPO / f'tmp-sign-{pkg.name}'
+                  # stage under the package's own name: pack_engine names the archive after the
+                  # folder ("tmp-sign-" would end up in the release asset's file name)
+                  copy = REPO / pkg.name
                   shutil.rmtree(copy, ignore_errors=True)
                   shutil.copytree(pkg, copy)
                   ft.sign_package(copy, key)
