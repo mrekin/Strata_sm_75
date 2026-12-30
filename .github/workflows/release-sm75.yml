@@ -10,10 +10,8 @@
 #                 signing key made once by `feed_tool.py keygen`). Never echoed, never logged.
 #
 # Install on a PC (control and engines come from THIS fork's release, models from Hugging
-# Face as usual):
-#     curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh
-#     curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/test-trust.json -o trust.json
-#     STRATA_UPDATE_TRUSTED_KEYS=trust.json sh install.sh
+# Face as usual; the fork's feed key ships inside the Terminal, no extra file is needed):
+#     curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh && sh install.sh
 #
 name: Release sm_75 fork
 
@@ -163,20 +161,6 @@ jobs:
           python3 tools/packaging/feed_tool.py verify-feed release-feed --pub .verify-trust.json
           rm -f .verify-trust.json
 
-      - name: Write test-trust.json (the public half, for installers)
-        run: |
-          python3 - <<'PY'
-          import base64, json, os, sys, hashlib
-          from pathlib import Path
-          sys.path.insert(0, str(Path('.').resolve() / 'terminal'))
-          from strata_control import signing
-          key = json.loads(os.environ['FEED_KEY'])
-          kid = signing.key_id_of(base64.b64decode(key['public']))
-          trust = {'keys': [{'key_id': kid, 'alg': 'ed25519', 'public': key['public']}]}
-          Path('release-feed/test-trust.json').write_text(json.dumps(trust, indent=1) + '\n')
-          print('key_id:', kid)
-          PY
-
       - name: Write install.sh with this fork's feed baked in
         run: |
           sed "s#https://github.com/Niko1221/Strata/releases/latest/download#https://github.com/mrekin/Strata_sm_75/releases/latest/download#" tools/packaging/install.sh > release-feed/install.sh
@@ -189,11 +173,11 @@ jobs:
 
           Install (Linux x86_64):
 
-              curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh
-              curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/test-trust.json -o trust.json
-              STRATA_UPDATE_TRUSTED_KEYS=trust.json sh install.sh
+              curl -fsSL https://github.com/mrekin/Strata_sm_75/releases/latest/download/install.sh -o install.sh && sh install.sh
 
-          Engines in this feed: strata (CUDA 13, sm_75) and strata-nemochonk (CUDA 13, sm_75, sm_75 prefill MMA + split-GGUF + MXFP4_BLK experts). Models download from Hugging Face as usual."
+          The Terminal trusts this fork's feed out of the box (the feed key ships in the Terminal itself); models download from Hugging Face as usual.
+
+          Engines in this feed: strata (CUDA 13, sm_75) and strata-nemochonk (CUDA 13, sm_75, sm_75 prefill MMA + split-GGUF + MXFP4_BLK experts)."
           # GitHub release assets are flat: move the packed files out of their subfolders
           # (engine/, shapes/, control/) so the feed's bare-name URLs resolve in the release.
           for sub in engine shapes control; do
@@ -206,7 +190,7 @@ jobs:
           rm -f release-feed/*.entry.json
           # what install.sh reads (flat manifest written by build_feed) and a checksum list
           test -f release-feed/install-manifest.txt
-          (cd release-feed && sha256sum strata-feed.json strata-feed.json.sig install-manifest.txt strata-control-*.tar.gz strata-engine-*.tar.gz strata-nemochonk-*.tar.gz install.sh test-trust.json > SHA256SUMS.txt)
+          (cd release-feed && sha256sum strata-feed.json strata-feed.json.sig install-manifest.txt strata-control-*.tar.gz strata-engine-*.tar.gz strata-nemochonk-*.tar.gz install.sh > SHA256SUMS.txt)
           gh release create "${{ inputs.version }}" --title "${{ inputs.version }} (sm_75 fork)" --notes "$NOTES" --latest
           gh release upload "${{ inputs.version }}" release-feed/* --clobber
         env:
