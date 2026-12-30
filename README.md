@@ -42,7 +42,7 @@ All opt-in or auto-gated — upstream behavior on other GPUs is unchanged:
 
 ### Benchmark: tested models and results
 
-Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3, 64 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12, greedy answers bitwise-identical across engines (same model file + same args, only engine binary differs).
+Hardware: **NVIDIA CMP 50HX 20GB** (sm_75, 56 SMs, PCIe 2.0 x16), Xeon E5-2650L v3 (24 threads), 80 GB RAM. Strata bench `standard-v1`, medians of 3, quality 12/12, greedy answers bitwise-identical across engines (same model file + same args, only engine binary differs).
 
 **Model 1: [`NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf`](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)** (ISTA-DASLab GSQ-RCO GGUF, `--kv int8`):
 
@@ -245,7 +245,7 @@ downloads the engine for your graphics card. [Help with the installer](docs/INST
 winget install Niko1221.Strata
 ```
 
-<sub>Files: `Strata-0.2.45-windows-x64-setup.exe` · `Strata-0.2.45-linux-x86_64.AppImage` · `Strata-0.2.45-macos-arm64.dmg`</sub>
+<sub>Files: `Strata-0.2.46-windows-x64-setup.exe` · `Strata-0.2.46-linux-x86_64.AppImage` · `Strata-0.2.46-macos-arm64.dmg`</sub>
 
 <p align="center">
   <img src="docs/media/app-chat.png" width="900" alt="Strata desktop app with a chat and live code preview side by side">
