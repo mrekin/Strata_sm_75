@@ -2147,6 +2147,9 @@ static bool launch_dsa_indexer_topk_filtered_impl(
 #endif
 }
 
+#if defined(STRATA_USE_HIP)
+#include "ncx_hip_dsa_wmma.cuh"
+#endif
 #if !defined(STRATA_USE_HIP)
 // sm_75 Turing (FP16 tensor cores): lightning-indexer scores 32 query tokens x 32 keys per block,
 // bf16 -> FP16 (saturating) in shared memory, FP32 accumulation; total = sum_h w_h * relu(q_h . k).
@@ -2262,6 +2265,20 @@ static bool launch_dsa_indexer_scores_fast_impl(const __nv_bfloat16* q_idx, cons
     }
 #else
     (void)sm_ver;
+    static const int dsa_wmma = std::getenv("NCX_DSA_WMMA") ? std::atoi(std::getenv("NCX_DSA_WMMA")) : 1;
+    if (dsa_wmma != 0 && dsa_hip_arch_gen() == 12 && idx_dim == 128 && idx_heads <= 8) {
+        const int max_kv = pos_start + T;
+        const float w_scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
+        if (T >= 32) {
+            dim3 grid((T + 63) / 64, (max_kv + 63) / 64);
+            k_dsa_indexer_scores_gfx12<<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, max_kv, idx_heads, w_scale);
+            return true;
+        } else if (T >= 1 && idx_heads == 8) {
+            dim3 grid((max_kv + 127) / 128, (T + 1) / 2);
+            k_dsa_indexer_scores_smallt_gfx12<<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, max_kv, w_scale);
+            return true;
+        }
+    }
     if (dsa_hip_arch_gen() >= 11 && T >= 16 && idx_dim == 128 && idx_heads <= 8) {
         const int max_kv = pos_start + T;
         const float w_scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
@@ -2274,6 +2291,7 @@ static bool launch_dsa_indexer_scores_fast_impl(const __nv_bfloat16* q_idx, cons
 }
 
 static void launch_topk_det_fast_impl(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk, cudaStream_t st) {
+#if !defined(STRATA_USE_HIP)
     // NCX_TOPK_NT=512|1024: wider single-block kernel (more warps of MLP per row; helps PREFILL,
     // where the multi-block grid-barrier kernel cannot run because T=2048 rows cannot co-reside).
     static const int nt = []() {
@@ -2288,6 +2306,7 @@ static void launch_topk_det_fast_impl(const float* scores, int stride, int32_t* 
         k_topk_det_fast_nt<1024><<<T, 1024, 0, st>>>(scores, stride, topk_out, pos_start, topk);
         return;
     }
+#endif
     k_topk_det_fast<<<T, 256, 0, st>>>(scores, stride, topk_out, pos_start, topk);
 }
 
@@ -2350,13 +2369,23 @@ static bool launch_mqa_prefill_whole_row_impl(const __nv_bfloat16* q, const void
     }
 #else
     (void)sm_ver;
+    static const int dsa_wmma = std::getenv("NCX_DSA_WMMA") ? std::atoi(std::getenv("NCX_DSA_WMMA")) : 1;
+    if (dsa_wmma != 0 && dsa_hip_arch_gen() == 12) {
+        if (sparse_idx != nullptr) {
+            k_mqa_prefill_tc_w4_gfx12<true><<<T, 128, 0, st>>>(q, (const __nv_bfloat16*)k_cache, (const __nv_bfloat16*)v_cache, sparse_idx, topk, out, pos_start, n_heads, T);
+            return true;
+        } else {
+            k_mqa_prefill_tc_w4_gfx12<false><<<T, 128, 0, st>>>(q, (const __nv_bfloat16*)k_cache, (const __nv_bfloat16*)v_cache, nullptr, 0, out, pos_start, n_heads, T);
+            return true;
+        }
+    }
     static const bool mqa_wmma = !std::getenv("NCX_MQA_WMMA") || std::atoi(std::getenv("NCX_MQA_WMMA")) != 0;
     if (mqa_wmma && dsa_hip_arch_gen() >= 11) {
         if (sparse_idx != nullptr) {
-            k_mqa_prefill_hip_wmma<true><<<T, 128, 0, st>>>(q, k_cache, v_cache, sparse_idx, topk, out, pos_start, n_heads, T);
+            k_mqa_prefill_hip_wmma<true><<<T, 128, 0, st>>>(q, (const __nv_bfloat16*)k_cache, (const __nv_bfloat16*)v_cache, sparse_idx, topk, out, pos_start, n_heads, T);
             return true;
         } else {
-            k_mqa_prefill_hip_wmma<false><<<T, 128, 0, st>>>(q, k_cache, v_cache, nullptr, 0, out, pos_start, n_heads, T);
+            k_mqa_prefill_hip_wmma<false><<<T, 128, 0, st>>>(q, (const __nv_bfloat16*)k_cache, (const __nv_bfloat16*)v_cache, nullptr, 0, out, pos_start, n_heads, T);
             return true;
         }
     }
