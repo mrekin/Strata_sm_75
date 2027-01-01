@@ -127,3 +127,15 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# agentrules: backups, distro layer, runtime artifacts
+.agentrules-backups/
+.agentrules-backup-*/
+.uicheck/
+plans/**/tmp/
+AGENTRULES-INSTALL.md
+/memory/
+/opencode.jsonc
+/plans/
+/rules/
+AGENTS.md
